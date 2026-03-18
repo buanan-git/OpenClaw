@@ -1,0 +1,917 @@
+#!/usr/bin/env python3
+"""
+百度工时填报自动脚本 - 精确提取版（分行读取显示内容）
+目标URL: https://eop.baidu-int.com/product/weekly/working
+功能：
+1. 自动切换到上个月，遍历所有周
+2. 对于每一周，遍历所有项目行的每个工作日单元格
+3. 点击单元格，等待右侧信息完全加载后读取：
+   - 左侧表格已提取：project_name（括号内中文名）
+   - 右侧面板内分行读取：
+       通用字段：
+         - work_code: 工时code
+         - date: 日期
+       管理类（acguanli, acpeixun, acxiujia）：
+         - total_hours: 合计工时(H)（显示值）
+         - remarks: 备注1/2/3的显示内容（列表）
+       项目类（AC12345, SQ12345）：
+         - phase: 工时阶段（显示值）
+         - role: 工时角色（显示值）
+         - total_hours: 工时(H)（显示值）
+         - product_hours_table: 产品(L3)工时表格，按行读取
+         - remark: 备注显示内容
+   - cell_hour: 单元格内的工时数值
+4. 增加详细调试信息，显示提取到的完整内容
+5. 所有数据以JSON格式保存
+
+使用前请修改下方配置区域：
+    DRY_RUN: 预览模式，只读取不填写。
+    AUTO_SUBMIT: 是否自动点击保存/提交按钮。
+    DEBUG: 输出详细调试信息。
+"""
+
+import asyncio
+import socket
+import json
+import re
+from datetime import datetime, timedelta, date
+from playwright.async_api import async_playwright
+
+# ==================== 配置区域 ====================
+
+DRY_RUN = True               # 预览模式：只读取不填写
+AUTO_SUBMIT = True           # 是否自动保存/提交
+DEBUG = True                  # 输出详细调试信息
+
+BASE_URL = "https://eop.baidu-int.com/product/weekly/working"
+
+# 管理类工时code
+MANAGEMENT_CODES = ["acguanli", "acpeixun", "acxiujia"]
+
+# 有效的工时code模式
+VALID_CODE_PATTERNS = [
+    r'acguanli',
+    r'acpeixun',
+    r'acxiujia',
+    r'AC\d{5}',
+    r'SQ\d{5}'
+]
+
+# ==================== 工具函数 ====================
+
+def dprint(*args, **kwargs):
+    """调试输出，自动flush"""
+    if DEBUG:
+        print(*args, **kwargs, flush=True)
+
+def iprint(*args, **kwargs):
+    """普通信息输出，强制flush"""
+    print(*args, **kwargs, flush=True)
+
+def is_valid_code(text: str) -> bool:
+    """判断文本是否包含有效的工时code"""
+    if not text:
+        return False
+    text_lower = text.lower()
+    for pattern in VALID_CODE_PATTERNS:
+        if re.search(pattern, text_lower):
+            return True
+    return False
+
+def is_management_code(code_str: str) -> bool:
+    """判断是否为管理类工时code"""
+    if not code_str:
+        return False
+    code_lower = code_str.lower()
+    return any(mgmt in code_lower for mgmt in MANAGEMENT_CODES)
+
+def is_project_code(code_str: str) -> bool:
+    """判断是否为项目类工时code (AC+5位数字 或 SQ+5位数字)"""
+    if not code_str:
+        return False
+    pattern = r'^(AC|SQ)\d{5}$'
+    return bool(re.match(pattern, code_str.upper()))
+
+def extract_project_name(text: str) -> str:
+    """
+    从文本中提取括号内的项目名称
+    例如: "请搜索项目号acxiujia (休假) 删除查看" -> "休假"
+    """
+    if not text:
+        return None
+    
+    # 匹配括号内的内容
+    match = re.search(r'\(([^)]+)\)', text)
+    if match:
+        return match.group(1).strip()
+    
+    return None
+
+def extract_code(text: str) -> str:
+    """
+    从文本中提取工时code
+    例如: "请搜索项目号acxiujia (休假) 删除查看" -> "acxiujia"
+    """
+    if not text:
+        return None
+    
+    # 匹配有效的code模式
+    for pattern in VALID_CODE_PATTERNS:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(0).strip()
+    
+    return None
+
+def extract_date(text: str) -> str:
+    """
+    从文本中提取日期
+    例如: "日期：2026-01-26（星期一）" -> "2026-01-26（星期一）"
+    """
+    if not text:
+        return None
+    
+    # 匹配 "日期：" 后面的完整日期
+    match = re.search(r'日期[：:]\s*(\d{4}-\d{2}-\d{2}（[^）]+）)', text)
+    if match:
+        return match.group(1).strip()
+    
+    # 直接匹配日期
+    match = re.search(r'(\d{4}-\d{2}-\d{2}（[^）]+）)', text)
+    if match:
+        return match.group(1).strip()
+    
+    return None
+
+def clean_text(text: str) -> str:
+    """清理文本，移除多余空格和特殊字符"""
+    if not text:
+        return ""
+    return re.sub(r'\s+', ' ', text).strip()
+
+# ==================== 日期工具 ====================
+
+def get_current_month_range():
+    today = date.today()
+    first_day = today.replace(day=1)
+    if first_day.month == 12:
+        next_month_first = first_day.replace(year=first_day.year+1, month=1, day=1)
+    else:
+        next_month_first = first_day.replace(month=first_day.month+1, day=1)
+    last_day = next_month_first - timedelta(days=1)
+    return first_day, last_day
+
+def get_last_month_range():
+    today = date.today()
+    first_day_this = today.replace(day=1)
+    last_day_last = first_day_this - timedelta(days=1)
+    first_day_last = last_day_last.replace(day=1)
+    return first_day_last, last_day_last
+
+def format_month_param(dt: date) -> str:
+    return dt.strftime("%Y-%m")
+
+def get_target_url(month_param: str = None) -> str:
+    if month_param:
+        return f"{BASE_URL}?month={month_param}"
+    return BASE_URL
+
+# ==================== 网络检测 ====================
+
+def check_network():
+    iprint("\n[网络检测] 检查内网连接...")
+    try:
+        socket.gethostbyname("eop.baidu-int.com")
+        iprint("  [OK] 内网域名解析正常")
+        return True
+    except:
+        iprint("  [X] 内网域名解析失败，请检查VPN")
+        return False
+
+# ==================== 页面辅助函数 ====================
+
+async def analyze_page(page, context=""):
+    if not DEBUG:
+        return
+    dprint(f"\n[页面分析] {context}")
+    try:
+        title = await page.title()
+        dprint(f"  标题: {title}")
+    except:
+        pass
+    input_cnt = await page.evaluate("document.querySelectorAll('input:not([type=hidden]), textarea').length")
+    dprint(f"  可见输入框数量: {input_cnt}")
+    dprint(f"  当前URL: {page.url}")
+
+async def find_scroll_container(page):
+    containers = await page.evaluate("""() => {
+        const all = document.querySelectorAll("*");
+        const result = [];
+        for (let el of all) {
+            const style = window.getComputedStyle(el);
+            if (el.scrollHeight > el.clientHeight + 100 && 
+                el.scrollHeight > 500 &&
+                (style.overflowY === 'auto' || style.overflowY === 'scroll')) {
+                const rect = el.getBoundingClientRect();
+                result.push({
+                    class: el.className,
+                    id: el.id,
+                    tag: el.tagName,
+                    scrollHeight: el.scrollHeight,
+                    x: rect.left + rect.width / 2,
+                    y: rect.top + rect.height / 2
+                });
+            }
+        }
+        result.sort((a, b) => b.scrollHeight - a.scrollHeight);
+        return result.slice(0, 1);
+    }""")
+    if containers:
+        first = containers[0]
+        if first.get("class"):
+            selector = f"[class*='{first['class'].split()[0]}']"
+        elif first.get("id"):
+            selector = f"#{first['id']}"
+        else:
+            selector = first["tag"].lower()
+        return selector, (first.get("x", 960), first.get("y", 600))
+    return "body", (960, 600)
+
+async def scroll_page(page):
+    iprint("  滚动加载...", end=" ")
+    selector, center = await find_scroll_container(page)
+    await page.mouse.move(center[0], center[1])
+    await asyncio.sleep(0.5)
+    for i in range(20):
+        await page.mouse.wheel(0, 300)
+        await asyncio.sleep(0.2)
+    iprint("OK")
+    await asyncio.sleep(2)
+
+# ==================== 月份切换 ====================
+
+async def switch_to_month(page, target_month: str):
+    iprint(f"\n[月份切换] 切换到 {target_month}")
+    try:
+        month_picker = page.locator('.ant-calendar-picker, .month-picker, [class*="month"]:has-text("/")').first
+        if await month_picker.count() > 0 and await month_picker.is_visible():
+            await month_picker.click()
+            await asyncio.sleep(1)
+            target_opt = page.get_by_text(target_month.replace('-', '/'), exact=False).first
+            if await target_opt.is_visible():
+                await target_opt.click()
+                iprint(f"  [OK] 点击月份选择器选择 {target_month}")
+                await asyncio.sleep(2)
+                return True
+            else:
+                iprint(f"  [!] 未找到目标月份选项: {target_month}")
+        else:
+            iprint("  [!] 未找到月份选择器")
+    except Exception as e:
+        iprint(f"  [!] 月份选择器点击失败: {e}")
+
+    try:
+        url = get_target_url(target_month)
+        iprint(f"  [尝试] 直接导航到 {url}")
+        await page.goto(url, wait_until='domcontentloaded', timeout=15000)
+        iprint(f"  [OK] 通过URL导航到 {target_month}")
+        await asyncio.sleep(2)
+        return True
+    except Exception as e:
+        iprint(f"  [!] URL导航失败: {e}")
+
+    iprint("  [X] 无法切换月份，请手动检查页面")
+    return False
+
+# ==================== 周切换 ====================
+
+async def switch_to_week(page, week_label):
+    dprint(f"  [周切换] 尝试切换到: {week_label}")
+    try:
+        week_locator = page.get_by_text(week_label, exact=False).first
+        if await week_locator.is_visible(timeout=3000):
+            await week_locator.click()
+            dprint(f"    [OK] 点击周标签: {week_label}")
+            await asyncio.sleep(2)
+            return True
+    except Exception as e:
+        dprint(f"    [!] 点击失败: {e}")
+
+    if "（本周）" in week_label:
+        base = week_label.replace("（本周）", "")
+        try:
+            week_locator = page.get_by_text(base, exact=False).first
+            if await week_locator.is_visible():
+                await week_locator.click()
+                dprint(f"    [OK] 点击周标签(去后缀): {base}")
+                await asyncio.sleep(2)
+                return True
+        except Exception as e:
+            dprint(f"    [!] 点击失败: {e}")
+
+    dprint(f"    [X] 无法找到周标签: {week_label}")
+    return False
+
+# ==================== 获取表格结构 ====================
+
+async def get_table_structure(page):
+    structure = {
+        "projects": [],      # 原始项目文本
+        "project_names": [],  # 提取后的项目名称
+        "project_codes": [],  # 提取后的项目code
+        "day_headers": []
+    }
+    
+    try:
+        await page.wait_for_selector("table", timeout=10000)
+    except:
+        dprint("    [X] 未找到表格")
+        return structure
+    
+    # 获取表头（星期几）
+    structure["day_headers"] = await page.evaluate("""() => {
+        const headers = [];
+        const headerRow = document.querySelector('thead tr, .ant-table-thead tr');
+        if (headerRow) {
+            const cells = headerRow.querySelectorAll('th, td');
+            for (let cell of cells) {
+                let text = cell.textContent.trim();
+                if (text.includes('星期一')) headers.push('周一');
+                else if (text.includes('星期二')) headers.push('周二');
+                else if (text.includes('星期三')) headers.push('周三');
+                else if (text.includes('星期四')) headers.push('周四');
+                else if (text.includes('星期五')) headers.push('周五');
+                else if (text.includes('星期六')) headers.push('周六');
+                else if (text.includes('星期日')) headers.push('周日');
+            }
+        }
+        return headers;
+    }""")
+    
+    # 获取所有项目行
+    structure["projects"] = await page.evaluate("""() => {
+        const projects = [];
+        const tbody = document.querySelector('tbody');
+        if (tbody) {
+            const rows = tbody.querySelectorAll('tr');
+            for (let row of rows) {
+                if (row.style.display === 'none') continue;
+                const cells = row.querySelectorAll('td');
+                if (cells.length < 2) continue;
+                const projectCell = cells[0];
+                let projectName = projectCell.textContent.trim();
+                if (projectName && !projectName.includes('合计') && !projectName.includes('总计')) {
+                    projects.push(projectName);
+                }
+            }
+        }
+        return projects;
+    }""")
+    
+    # 提取项目名称和code
+    for project_text in structure["projects"]:
+        name = extract_project_name(project_text)
+        code = extract_code(project_text)
+        structure["project_names"].append(name if name else project_text)
+        structure["project_codes"].append(code)
+    
+    dprint(f"      表格结构: {len(structure['projects'])}个项目")
+    for i, (orig, name, code) in enumerate(zip(structure["projects"], structure["project_names"], structure["project_codes"])):
+        dprint(f"        项目[{i}]: {orig[:50]}... -> name={name}, code={code}")
+    
+    return structure
+
+# ==================== 等待右侧加载完成 ====================
+
+async def wait_for_right_panel_ready(page):
+    """
+    等待右侧信息区域完全加载
+    通过检测"工时编辑"字样出现的区域
+    """
+    dprint("        等待右侧面板加载...")
+    
+    # 等待网络空闲
+    try:
+        await page.wait_for_load_state("networkidle", timeout=5000)
+    except:
+        pass
+    
+    # 等待包含"工时编辑"的区域出现
+    try:
+        await page.wait_for_selector('text=工时编辑', timeout=5000)
+        dprint("        检测到'工时编辑'区域")
+    except:
+        dprint("        未检测到'工时编辑'区域")
+    
+    # 等待可能出现的加载动画消失
+    try:
+        loading = page.locator('.ant-spin, .loading, [class*="loading"]').first
+        if await loading.is_visible(timeout=2000):
+            await loading.wait_for(state="hidden", timeout=5000)
+            dprint("        加载动画消失")
+    except:
+        pass
+    
+    # 额外等待确保数据加载
+    await asyncio.sleep(1)
+    
+    dprint("        右侧面板准备就绪")
+
+# ==================== 获取右侧面板容器 ====================
+
+async def get_right_panel(page):
+    """
+    获取包含"工时编辑"的右侧面板容器
+    """
+    try:
+        # 查找包含"工时编辑"的容器
+        panel = page.locator('div:has-text("工时编辑")').first
+        if await panel.count() > 0:
+            dprint("        找到包含'工时编辑'的容器")
+            
+            # 调试：输出面板内的所有文本
+            if DEBUG:
+                panel_text = await panel.text_content()
+                dprint(f"        面板文本预览: {panel_text[:500]}...")
+            
+            return panel
+        
+        # 如果没找到，尝试常见的右侧面板类名
+        panel = page.locator('[class*="right"], [class*="detail"], [class*="sidebar"]').first
+        if await panel.count() > 0:
+            dprint("        通过类名找到右侧面板")
+            return panel
+    except Exception as e:
+        dprint(f"        查找右侧面板失败: {e}")
+    
+    return None
+
+# ==================== 分行读取字段值 ====================
+
+async def read_field_value(panel, field_name: str) -> str:
+    """
+    读取指定字段后面的显示值
+    例如: "日期：2026-01-26（星期一）" -> 返回 "2026-01-26（星期一）"
+    """
+    try:
+        # 查找包含字段名的元素
+        field_label = panel.locator(f'text={field_name}').first
+        if await field_label.count() > 0:
+            # 获取父元素或容器
+            container = field_label.locator('xpath=..').first
+            if await container.count() > 0:
+                text = await container.text_content()
+                if text:
+                    # 提取字段名后面的内容
+                    match = re.search(f'{field_name}[：:]\s*(.*?)(?=\n|$)', text)
+                    if match:
+                        return clean_text(match.group(1))
+                    
+                    # 如果正则失败，直接返回清理后的文本
+                    return clean_text(text.replace(field_name, ''))
+    except Exception as e:
+        dprint(f"        读取字段 {field_name} 失败: {e}")
+    
+    return None
+
+async def read_remarks(panel) -> list:
+    """
+    读取备注1/2/3的内容
+    返回列表，每个元素是一条备注的显示文本
+    """
+    remarks = []
+    try:
+        # 查找所有包含"备注"的元素
+        remark_elements = await panel.locator('text=/备注[123]?/').all()
+        for el in remark_elements:
+            if await el.is_visible():
+                text = await el.text_content()
+                if text:
+                    # 提取备注内容
+                    match = re.search(r'备注[123]?[：:]\s*(.*)', text)
+                    if match:
+                        remark_content = clean_text(match.group(1))
+                        if remark_content:
+                            remarks.append(remark_content)
+                            dprint(f"        找到备注: {remark_content}")
+    except Exception as e:
+        dprint(f"        读取备注失败: {e}")
+    
+    return remarks
+
+async def read_product_hours_table(panel) -> list:
+    """
+    读取产品(L3)工时表格
+    返回列表，每项为 {"product": "产品名称", "hours": "工时数值"}
+    """
+    table_data = []
+    try:
+        # 查找包含"产品(L3)"的表格
+        table = panel.locator('table').first
+        if await table.count() > 0:
+            rows = await table.locator('tr').all()
+            for row in rows[1:]:  # 跳过表头
+                cells = await row.locator('td').all()
+                if len(cells) >= 2:
+                    product = clean_text(await cells[0].text_content())
+                    hours = clean_text(await cells[1].text_content())
+                    if product or hours:
+                        table_data.append({"product": product, "hours": hours})
+                        dprint(f"        表格行: {product} - {hours}")
+    except Exception as e:
+        dprint(f"        读取产品工时表格失败: {e}")
+    
+    return table_data
+
+# ==================== 核心：点击单元格并读取右侧信息 ====================
+
+async def click_cell_and_read_info(page, row_index, col_index, expected_code):
+    """
+    点击单元格，等待右侧完全加载，读取所有信息
+    expected_code: 预期应该读取到的工时code（从左侧项目行提取的）
+    """
+    dprint(f"      [点击] 预期code: {expected_code}, 行{row_index+1}, 列{col_index+2}")
+    
+    # 定位单元格
+    try:
+        cell = page.locator(f'tbody tr:nth-child({row_index+1}) td:nth-child({col_index+2})').first
+        if await cell.count() == 0 or not await cell.is_visible():
+            dprint(f"      [X] 找不到单元格")
+            return None
+        
+        # 获取单元格内的工时数值
+        hour_value = None
+        try:
+            input_in_cell = cell.locator('input[type="number"]').first
+            if await input_in_cell.count() > 0:
+                val = await input_in_cell.input_value()
+                hour_value = float(val) if val else 0
+                dprint(f"        单元格工时: {hour_value}")
+        except:
+            pass
+        
+        await cell.click()
+        
+        # 等待右侧加载完成
+        await wait_for_right_panel_ready(page)
+        
+    except Exception as e:
+        dprint(f"      [X] 点击单元格失败: {e}")
+        return None
+    
+    # 获取右侧面板容器
+    right_panel = await get_right_panel(page)
+    if not right_panel:
+        dprint("      [X] 未找到右侧面板")
+        return None
+    
+    # 在右侧面板内读取信息
+    info = await read_right_panel_info(page, right_panel, expected_code)
+    if info:
+        info["hour_value"] = hour_value
+    
+    return info
+
+async def read_right_panel_info(page, panel, expected_code):
+    """
+    在右侧面板内分行读取所有信息
+    """
+    result = {
+        "work_code": expected_code,  # 使用左侧提取的code
+        "date": None,
+        "total_hours": None,
+        "phase": None,
+        "role": None,
+        "remarks": [],  # 管理类的备注列表
+        "product_hours_table": [],  # 项目类的产品工时表格
+        "remark": None,  # 项目类的最后备注
+        "raw_panel_text": None  # 用于调试
+    }
+    
+    # 调试：获取面板文本
+    if DEBUG:
+        try:
+            panel_text = await panel.text_content()
+            result["raw_panel_text"] = panel_text[:500]
+            dprint(f"        面板文本预览: {panel_text[:500]}...")
+        except:
+            pass
+    
+    # 1. 读取日期
+    result["date"] = await read_field_value(panel, "日期")
+    dprint(f"        日期: {result['date']}")
+    
+    # 2. 根据类型读取不同字段
+    if is_management_code(expected_code):
+        dprint("        识别为管理类工时")
+        
+        # 读取合计工时(H)
+        result["total_hours"] = await read_field_value(panel, "合计工时(H)")
+        dprint(f"        合计工时(H): {result['total_hours']}")
+        
+        # 读取备注1/2/3
+        result["remarks"] = await read_remarks(panel)
+        dprint(f"        备注列表: {result['remarks']}")
+    
+    elif is_project_code(expected_code):
+        dprint("        识别为项目类工时")
+        
+        # 读取工时阶段
+        result["phase"] = await read_field_value(panel, "工时阶段")
+        dprint(f"        工时阶段: {result['phase']}")
+        
+        # 读取工时角色
+        result["role"] = await read_field_value(panel, "工时角色")
+        dprint(f"        工时角色: {result['role']}")
+        
+        # 读取工时(H)
+        result["total_hours"] = await read_field_value(panel, "工时(H)")
+        dprint(f"        工时(H): {result['total_hours']}")
+        
+        # 读取产品(L3)工时表格
+        result["product_hours_table"] = await read_product_hours_table(panel)
+        dprint(f"        产品工时表格: {result['product_hours_table']}")
+        
+        # 读取最后的备注
+        result["remark"] = await read_field_value(panel, "备注")
+        dprint(f"        备注: {result['remark']}")
+    
+    # 输出完整的提取结果
+    dprint(f"        完整提取结果: {result}")
+    
+    return result
+
+# ==================== 提取单周数据 ====================
+
+async def extract_week_data(page):
+    result = {
+        "week_label": None,
+        "projects": [],
+        "project_names": [],
+        "project_codes": [],
+        "days": [],
+        "cells": []
+    }
+    
+    # 获取当前周标签
+    try:
+        active_week = await page.locator('.ant-radio-button-wrapper-checked, [class*="active"], [class*="selected"]').first
+        if await active_week.count() > 0:
+            result["week_label"] = await active_week.text_content()
+    except:
+        pass
+    
+    # 获取表格结构
+    structure = await get_table_structure(page)
+    result["projects"] = structure["projects"]
+    result["project_names"] = structure["project_names"]
+    result["project_codes"] = structure["project_codes"]
+    result["days"] = structure["day_headers"]
+    
+    if not structure["projects"] or not structure["day_headers"]:
+        dprint("    [X] 表格结构不完整")
+        return result
+    
+    # 遍历每个单元格
+    for p_idx, (project_orig, project_name, project_code) in enumerate(zip(structure["projects"], structure["project_names"], structure["project_codes"])):
+        for d_idx, day in enumerate(structure["day_headers"]):
+            dprint(f"\n    [处理] 项目[{p_idx}]: {project_orig[:50]}...")
+            dprint(f"          项目名称: {project_name}")
+            dprint(f"          项目code: {project_code}")
+            dprint(f"          天[{d_idx}]: {day}")
+            
+            cell_info = await click_cell_and_read_info(page, p_idx, d_idx, project_code)
+            
+            if cell_info and cell_info.get("work_code"):
+                cell_data = {
+                    "project_name": project_name,
+                    "work_code": cell_info.get("work_code"),
+                    "date": cell_info.get("date"),
+                    "day": day,
+                    "work_type": "management" if is_management_code(cell_info["work_code"]) else "project",
+                    "cell_hour": cell_info.get("hour_value", 0)
+                }
+                
+                if cell_data["work_type"] == "management":
+                    cell_data["total_hours"] = cell_info.get("total_hours")
+                    cell_data["remarks"] = cell_info.get("remarks", [])
+                else:
+                    cell_data["phase"] = cell_info.get("phase")
+                    cell_data["role"] = cell_info.get("role")
+                    cell_data["total_hours"] = cell_info.get("total_hours")
+                    cell_data["product_hours_table"] = cell_info.get("product_hours_table", [])
+                    cell_data["remark"] = cell_info.get("remark")
+                
+                # 添加调试信息
+                if DEBUG:
+                    cell_data["debug_raw_panel"] = cell_info.get("raw_panel_text")
+                
+                result["cells"].append(cell_data)
+                dprint(f"      [OK] 已保存: {cell_data['work_code']} - {cell_data['project_name']} - {cell_data['date']}")
+                if cell_data["work_type"] == "management":
+                    dprint(f"            管理类字段: total_hours={cell_data.get('total_hours')}, remarks={cell_data.get('remarks')}")
+                else:
+                    dprint(f"            项目类字段: phase={cell_data.get('phase')}, role={cell_data.get('role')}, total_hours={cell_data.get('total_hours')}")
+                    dprint(f"                       product_table={cell_data.get('product_hours_table')}, remark={cell_data.get('remark')}")
+            else:
+                dprint(f"      [跳过] 无有效工时code")
+            
+            await asyncio.sleep(0.5)
+    
+    return result
+
+# ==================== 遍历上月所有周 ====================
+
+async def extract_last_month_data(page):
+    iprint("\n[数据提取] 开始遍历上个月的所有周...")
+
+    weeks = await page.evaluate("""() => {
+        const weekElements = [];
+        const selectors = ['.week-item', '.ant-radio-button-wrapper', 'a', 'span[class*="week"]', 'div[class*="week"]', '.week-tab'];
+        for (let sel of selectors) {
+            const elements = document.querySelectorAll(sel);
+            for (let el of elements) {
+                const text = el.textContent.trim();
+                if (text.match(/\\d{2}\\/\\d{2}-\\d{2}\\/\\d{2}/) || text.includes('本周')) {
+                    if (!weekElements.includes(text)) weekElements.push(text);
+                }
+            }
+            if (weekElements.length > 0) break;
+        }
+        return weekElements;
+    }""")
+
+    iprint(f"  找到的周选项: {weeks}")
+
+    if not weeks:
+        iprint("  [警告] 未找到周选项，尝试使用硬编码默认周")
+        weeks = ["01/26-02/01", "02/02-02/08", "02/09-02/15", "02/16-02/22", "02/23-03/01"]
+        iprint(f"  使用硬编码周: {weeks}")
+
+    all_weeks_data = []
+    for week_label in weeks:
+        iprint(f"\n  正在处理周: {week_label}")
+        if not await switch_to_week(page, week_label):
+            iprint(f"    切换失败，跳过")
+            continue
+        
+        await scroll_page(page)
+        week_data = await extract_week_data(page)
+        if week_data["cells"]:
+            all_weeks_data.append(week_data)
+            iprint(f"    该周提取到 {len(week_data['cells'])} 个有效单元格数据")
+        else:
+            iprint(f"    该周未提取到有效数据")
+
+    if all_weeks_data:
+        iprint(f"\n  共提取 {len(all_weeks_data)} 周的数据")
+        
+        json_output = json.dumps(all_weeks_data, ensure_ascii=False, indent=2)
+        iprint("\n  提取的JSON数据预览：")
+        preview = json_output[:2000] + "..." if len(json_output) > 2000 else json_output
+        iprint(preview)
+        
+        with open("extracted_work_hours.json", "w", encoding="utf-8") as f:
+            f.write(json_output)
+        iprint("\n  数据已保存到 extracted_work_hours.json")
+        
+        return all_weeks_data
+    else:
+        iprint("  [X] 未能提取任何周数据")
+        return []
+
+# ==================== 填写当月数据（预留）====================
+
+async def fill_current_week(page, last_month_data):
+    iprint("\n[填写] 开始填写当月...")
+    # 填写逻辑可根据需要实现
+    return True
+
+# ==================== 自动提交 ====================
+
+async def auto_submit(page):
+    iprint("\n[提交] 自动查找提交按钮...")
+    submit_texts = ["保存", "提交", "更新", "确认", "Save", "Submit"]
+    clicked = False
+
+    for text in submit_texts:
+        try:
+            btn = page.get_by_role("button", name=text).first
+            if await btn.is_visible(timeout=2000):
+                await btn.click()
+                iprint(f"  [OK] 点击 '{text}' 按钮")
+                clicked = True
+                break
+        except:
+            continue
+
+    if not clicked:
+        result = await page.evaluate("""(texts) => {
+            const btns = document.querySelectorAll('button, input[type="submit"], [role="button"]');
+            for (let btn of btns) {
+                const txt = (btn.textContent || btn.value || '').trim();
+                if (texts.some(t => txt.includes(t)) && btn.offsetParent !== null && !btn.disabled) {
+                    btn.click();
+                    return true;
+                }
+            }
+            return false;
+        }""", submit_texts)
+        if result:
+            iprint("  [OK] JavaScript点击提交按钮")
+            clicked = True
+
+    if not clicked:
+        iprint("  [X] 未找到提交按钮")
+        return False
+
+    await asyncio.sleep(1.5)
+    return True
+
+# ==================== 主流程 ====================
+
+async def main():
+    iprint("="*60)
+    iprint("百度工时填报自动脚本 - 分行读取显示内容版")
+    iprint("="*60)
+
+    if not check_network():
+        resp = input("\n网络检查失败，是否继续? (y/N): ")
+        if resp.lower() != 'y':
+            return
+
+    today = date.today()
+    current_month = today.strftime("%Y-%m")
+    last_month = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    iprint(f"当前月份: {current_month}")
+    iprint(f"参考月份: {last_month}")
+    iprint(f"预览模式: {'是' if DRY_RUN else '否'}")
+    iprint(f"自动提交: {'是' if AUTO_SUBMIT else '否'}")
+    iprint("="*60)
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=False)
+        page = await browser.new_page(viewport={"width": 1920, "height": 1080})
+
+        iprint("\n[导航] 打开工时填报首页...")
+        await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+        await analyze_page(page, "首页")
+
+        iprint("\n" + "="*60)
+        input("请确认已登录，然后按 Enter 继续...")
+
+        iprint("等待页面加载完成...")
+        await page.wait_for_load_state("networkidle", timeout=30000)
+
+        try:
+            await page.wait_for_selector("text=工时填报", timeout=10000)
+            iprint("  [OK] 检测到‘工时填报’标题")
+        except:
+            iprint("  [!] 未找到‘工时填报’标题，继续...")
+
+        await scroll_page(page)
+
+        password_input = page.locator('input[type="password"]').first
+        if await password_input.is_visible(timeout=5000):
+            iprint("[X] 检测到密码输入框，请确保已登录成功")
+            await browser.close()
+            return
+
+        iprint("[OK] 登录验证通过")
+
+        # 步骤1: 提取上月数据
+        if not await switch_to_month(page, last_month):
+            iprint("[X] 无法切换到上月，请检查月份选择器")
+            await browser.close()
+            return
+        
+        await scroll_page(page)
+        last_month_data = await extract_last_month_data(page)
+        
+        if not last_month_data:
+            iprint("[X] 未能提取到上月数据，退出")
+            await browser.close()
+            return
+
+        # 步骤2: 切换回当月
+        if not await switch_to_month(page, current_month):
+            iprint("[X] 无法切换回当月，退出")
+            await browser.close()
+            return
+        
+        await scroll_page(page)
+
+        # 步骤3: 填写当月（预览模式不填写）
+        if DRY_RUN:
+            iprint("\n[预览模式] 数据提取完成，未实际填写")
+        else:
+            filled = await fill_current_week(page, last_month_data)
+            if filled and AUTO_SUBMIT:
+                await auto_submit(page)
+
+        iprint("\n" + "="*60)
+        input("按 Enter 关闭浏览器...")
+        await browser.close()
+
+if __name__ == "__main__":
+    asyncio.run(main())
