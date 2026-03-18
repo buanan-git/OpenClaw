@@ -239,6 +239,39 @@ else:
             self.browser_pid = None
             self.browser_process = None
 
+        def _is_port_in_use(self, port):
+            """检查端口是否被占用"""
+            import socket
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(1)
+                    s.bind(('127.0.0.1', port))
+                    return False
+            except:
+                return True
+
+        def _get_available_port(self):
+            """获取可用端口"""
+            import random
+            ports = list(range(9223, 9300))
+            random.shuffle(ports)
+            for port in ports:
+                if not self._is_port_in_use(port):
+                    return port
+            return random.randint(9223, 9299)
+
+        async def _cleanup_playwright(self):
+            """清理 playwright 资源"""
+            try:
+                if self.browser:
+                    await self.browser.close()
+            except: pass
+            try:
+                if self.playwright:
+                    await self.playwright.stop()
+            except: pass
+            self.browser = self.context = self.page = self.playwright = None
+
         def save_state(self):
             if self.cdp_port and self.browser_pid:
                 try:
@@ -252,10 +285,18 @@ else:
                 try:
                     with open(BROWSER_STATE_FILE, "r", encoding="utf-8") as f:
                         state = json.load(f)
-                    if self._is_running(state.get("browser_pid")):
-                        self.cdp_port = state.get("cdp_port")
-                        self.browser_pid = state.get("browser_pid")
-                        return True
+                    port = state.get("cdp_port")
+                    pid = state.get("browser_pid")
+                    # 验证进程和端口
+                    if pid and self._is_running(pid):
+                        if port and not self._is_port_in_use(port):
+                            self.cdp_port = port
+                            self.browser_pid = pid
+                            return True
+                except: pass
+                # 清理无效状态文件
+                try:
+                    os.remove(BROWSER_STATE_FILE)
                 except: pass
             return False
 
@@ -270,19 +311,22 @@ else:
 
         async def connect_to_existing_browser(self):
             if not self.cdp_port: return False
+            await self._cleanup_playwright()
             try:
                 self.playwright = await async_playwright().start()
                 self.browser = await self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{self.cdp_port}")
                 self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
                 self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
                 return True
-            except: return False
+            except:
+                await self._cleanup_playwright()
+                return False
 
         async def launch_new_browser(self, headless=False, url=None):
             if not CHROME_PATH: return False
+            await self._cleanup_playwright()
             if url is None: url = BASE_URL
-            import random
-            self.cdp_port = random.randint(9222, 9299)
+            self.cdp_port = self._get_available_port()
             cmd = [CHROME_PATH, f"--remote-debugging-port={self.cdp_port}", f"--user-data-dir={os.path.abspath(BROWSER_DEBUG_DIR)}", "--no-first-run", "--no-default-browser-check"]
             if headless: cmd.extend(["--headless=new"])
             cmd.append(url)
@@ -296,11 +340,20 @@ else:
                         self.browser = await self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{self.cdp_port}")
                         break
                     except: await asyncio.sleep(2) if i < 4 else None
+                if not self.browser:
+                    raise Exception("无法连接到浏览器")
                 self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
                 self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
                 self.save_state()
                 return True
-            except: return False
+            except:
+                await self._cleanup_playwright()
+                if self.browser_process:
+                    try:
+                        self.browser_process.terminate()
+                    except: pass
+                    self.browser_process = None
+                return False
 
         async def ensure_page(self):
             if not self.browser: return False
@@ -312,9 +365,17 @@ else:
             if self.playwright:
                 await self.playwright.stop()
                 if not keep_browser:
-                    if self.browser: await self.browser.close()
-                    if self.browser_process: self.browser_process.terminate()
-                    if os.path.exists(BROWSER_STATE_FILE): os.remove(BROWSER_STATE_FILE)
+                    await self._cleanup_playwright()
+                    if self.browser_process:
+                        try:
+                            self.browser_process.terminate()
+                        except: pass
+                        self.browser_process = None
+                    if os.path.exists(BROWSER_STATE_FILE):
+                        try:
+                            os.remove(BROWSER_STATE_FILE)
+                        except: pass
+            self.browser = self.context = self.page = self.playwright = None
 
 
 # ==================== 格式化配置 ====================
