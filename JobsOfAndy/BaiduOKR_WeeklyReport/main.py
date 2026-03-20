@@ -138,7 +138,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <div class="agreement-box">
 <h3>用户协议</h3>
 <p>欢迎使用周报自动化工具。使用本软件即表示您同意：</p>
-<ul><li>本软件仅供授权用户内部测试使用</li><li>本软件仅为开发测试Demo，请勿用于任何实际可能影响生产工作的场景</li><li>请注意绿色围墙，注意信息保密！请勿使用任何敏感信息作测试！</li><li>测试过程有任何问题可以联系buanan@baidu.com</li></ul>
+<ul><li>本软件仅供授权用户内部测试使用</li><li>本软件仅为开发测试Demo，请勿用于任何实际可能影响生产工作的场景</li><li>请注意绿色围墙，注意信息保密！请勿使用任何敏感信息作测试！</li><li>因未经全面测试，可能会有兼容性等各种异常问题出现，有任何问题欢迎联系buanan@baidu.com</li></ul>
 <h3>隐私政策</h3>
 <p>我们不收集任何个人数据，所有配置和数据仅保存在本地。</p>
 </div>
@@ -152,7 +152,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <div class="section-title">👤 用户信息</div>
 <div class="form-group">
 <label>我的员工ID：</label>
-<input type="text" id="my_id" placeholder="例如: s673090">
+<input type="text" id="my_id" placeholder="例如: s673090，可以通过查看同学周报的地址栏URL获取">
 <div class="hint">请输入你的员工ID（单个ID）</div>
 </div>
 
@@ -172,18 +172,22 @@ s123456"></textarea>
 <option value="1" selected>上周</option>
 <option value="2">上上周</option>
 </select>
-<div class="hint">选择要抓取哪一周的周报</div>
+<div class="hint">选择要抓取哪一周的周报作为周报整合的数据来源</div>
 </div>
 
 <div class="form-group">
 <label>默认LLM平台：</label>
 <select id="default_platform">
 <option value="BO">BO - 百度ONEAPI（推荐）</option>
-<option value="BS">BS - 百度SQC</option>
 <option value="DS">DS - DeepSeek</option>
-<option value="KM">KM - Kimi</option>
 </select>
 <div class="hint">用于优化周报的大模型平台</div>
+</div>
+
+<div class="form-group">
+<label>API Key（可选）：</label>
+<input type="password" id="api_key" placeholder="留空则使用Web模式">
+<div class="hint">填写后优先使用API模式，失败时自动回退到Web模式</div>
 </div>
 </div>
 <div class="actions">
@@ -205,6 +209,7 @@ function load(){
     }
     document.getElementById('target_week').value=c.weekly_report?.target_week||1;
     document.getElementById('default_platform').value=c.weekly_report?.default_platform||'BS';
+    document.getElementById('api_key').value=c.llm_chat?.api_key||'';
   });
 }
 
@@ -247,6 +252,9 @@ function save(){
       weekly_report:{
         target_week:parseInt(document.getElementById('target_week').value),
         default_platform:document.getElementById('default_platform').value
+      },
+      llm_chat:{
+        api_key:document.getElementById('api_key').value.trim()
       },
       logging:{debug:true}
     })
