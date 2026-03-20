@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python:*)",
+      "Bash(netstat -ano)",
+      "Bash(curl -s http://localhost:8082/api/config)",
+      "Bash(curl -s http://localhost:8080/api/config)"
+    ]
+  }
+}
