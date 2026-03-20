@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import sys; print\\(''Python:'', sys.version\\); import selenium; print\\(''selenium OK''\\); import requests; print\\(''requests OK''\\)\")",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)"
+    ]
+  }
+}
