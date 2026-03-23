@@ -2477,6 +2477,35 @@ def _is_network_error(error):
     ]
     return any(kw in err_str for kw in network_keywords)
 
+async def _wait_for_login(page, timeout=300):
+    """等待用户完成登录，轮询检测 URL 变化。返回 True=登录成功, False=超时"""
+    iprint("\n" + "="*60)
+    iprint("⚠️  请在浏览器中完成OKR系统登录")
+    iprint("   登录完成后将自动继续...")
+    iprint("="*60)
+
+    check_interval = 2
+    start = asyncio.get_event_loop().time()
+    while True:
+        try:
+            current_url = page.url
+            dprint(f"[DEBUG] 检测登录状态... URL: {current_url}")
+            if current_url and 'uuap' not in current_url and current_url not in ('', 'about:blank'):
+                iprint("\n✓ 检测到登录成功，自动继续...")
+                return True
+            elapsed = asyncio.get_event_loop().time() - start
+            if elapsed > timeout:
+                iprint("\n✗ 登录超时")
+                return False
+            remaining = int(timeout - elapsed)
+            if int(elapsed) % 10 == 0:
+                iprint(f"   等待登录中... ({remaining}秒后超时)")
+            await asyncio.sleep(check_interval)
+        except Exception as e:
+            iprint(f"   登录检测异常: {e}")
+            await asyncio.sleep(check_interval)
+
+
 async def _is_page_unreachable(page):
     """检测页面是否显示网络错误（无法访问此网站、DNS解析失败等）"""
     try:
@@ -2605,6 +2634,22 @@ async def fetch_okr_data(weeks_ago=0):
     if (current_url and 'uuap' in current_url) or current_url in ('', 'about:blank'):
         need_login = True
 
+    # 新增：页面内容检测（URL判断可能漏掉的场景，如UUAP未重定向）
+    if not need_login:
+        try:
+            has_login_form = await page.evaluate("""() => {
+                const hasPasswordInput = !!document.querySelector('input[type="password"]');
+                const hasLoginBtn = !!document.querySelector('button[type="submit"], input[type="submit"]');
+                const bodyText = document.body ? document.body.innerText : '';
+                const hasLoginText = bodyText.includes('统一认证') || (bodyText.includes('登录') && bodyText.length < 2000);
+                return hasPasswordInput || (hasLoginBtn && hasLoginText);
+            }""")
+            if has_login_form:
+                dprint("[DEBUG] 页面内容检测到登录表单，标记需要登录")
+                need_login = True
+        except Exception:
+            pass
+
     # 检查页面是否显示网络错误（"无法访问此网站"等）
     if not need_login and await _is_page_unreachable(page):
         iprint("\n❌ 页面无法访问（可能是网络不通或VPN未连接）")
@@ -2614,43 +2659,10 @@ async def fetch_okr_data(weeks_ago=0):
 
     # 引导用户登录（自动检测登录状态）
     if need_login:
-        iprint("\n" + "="*60)
-        iprint("⚠️  请在浏览器中完成OKR系统登录")
-        iprint("   登录完成后将自动继续...")
-        iprint("="*60)
-        
-        # 自动等待登录完成（轮询检测）
-        login_timeout = 300  # 5分钟超时
-        login_check_interval = 2  # 每2秒检测一次
-        login_start = asyncio.get_event_loop().time()
-        
-        while True:
-            try:
-                # 检测是否已登录（URL不再包含uuap）
-                dprint(f"[DEBUG] 检测登录状态...")
-                current_url = page.url
-                dprint(f"[DEBUG] 当前URL: {current_url}")
-                if current_url and 'uuap' not in current_url and current_url not in ('', 'about:blank'):
-                    iprint("\n✓ 检测到登录成功，自动继续...")
-                    break
-                
-                # 检查超时
-                elapsed = asyncio.get_event_loop().time() - login_start
-                if elapsed > login_timeout:
-                    iprint("\n✗ 登录超时，退出")
-                    await browser_manager.close(keep_browser=True)
-                    return
-                    
-                # 显示等待状态
-                remaining = int(login_timeout - elapsed)
-                if int(elapsed) % 10 == 0:  # 每10秒提示一次
-                    iprint(f"   等待登录中... ({remaining}秒后超时)")
-                    
-                await asyncio.sleep(login_check_interval)
-            except Exception as e:
-                iprint(f"   登录检测异常: {e}")
-                await asyncio.sleep(login_check_interval)
-        
+        if not await _wait_for_login(page):
+            await browser_manager.close(keep_browser=True)
+            return None
+        # 验证登录状态
         iprint("\n[导航] 验证登录状态...")
         await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
         current_url = page.url
@@ -2704,8 +2716,26 @@ async def fetch_okr_data(weeks_ago=0):
         all_results.append(result)
 
         if result['status'] == 'login_required':
-            iprint("\n⚠️ 会话失效，停止")
-            break
+            iprint("\n⚠️ 会话失效，尝试重新登录...")
+            # 导航到 BASE_URL 触发 UUAP 重定向
+            try:
+                await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+            except Exception:
+                pass
+            if await _wait_for_login(page):
+                # 登录成功，将当前员工加入重试列表
+                staff_date = week_before if staff_id == MY_ID else targetweek
+                failed_tasks.append({
+                    'staff_id': staff_id,
+                    'date': staff_date,
+                    'desc': f"员工{i}",
+                    'index': i,
+                    'total': len(STAFF_IDS)
+                })
+                continue
+            else:
+                iprint("❌ 登录超时，停止抓取")
+                break
 
         if result['status'] == 'error':
             failed_tasks.append({
@@ -2920,6 +2950,22 @@ async def main_cli():
     if (current_url and 'uuap' in current_url) or current_url in ('', 'about:blank'):
         need_login = True
 
+    # 新增：页面内容检测（URL判断可能漏掉的场景，如UUAP未重定向）
+    if not need_login:
+        try:
+            has_login_form = await page.evaluate("""() => {
+                const hasPasswordInput = !!document.querySelector('input[type="password"]');
+                const hasLoginBtn = !!document.querySelector('button[type="submit"], input[type="submit"]');
+                const bodyText = document.body ? document.body.innerText : '';
+                const hasLoginText = bodyText.includes('统一认证') || (bodyText.includes('登录') && bodyText.length < 2000);
+                return hasPasswordInput || (hasLoginBtn && hasLoginText);
+            }""")
+            if has_login_form:
+                dprint("[DEBUG] 页面内容检测到登录表单，标记需要登录")
+                need_login = True
+        except Exception:
+            pass
+
     # 检查页面是否显示网络错误（"无法访问此网站"等）
     if not need_login and await _is_page_unreachable(page):
         iprint("\n❌ 页面无法访问（可能是网络不通或VPN未连接）")
@@ -2929,38 +2975,9 @@ async def main_cli():
 
     # 5. 引导用户登录（自动检测登录状态）
     if need_login:
-        iprint("\n" + "="*60)
-        iprint("⚠️  请在浏览器中完成OKR系统登录")
-        iprint("   登录完成后将自动继续...")
-        iprint("="*60)
-        
-        # 自动等待登录完成（轮询检测）
-        login_timeout = 300  # 5分钟超时
-        login_check_interval = 2  # 每2秒检测一次
-        login_start = asyncio.get_event_loop().time()
-        
-        while True:
-            try:
-                current_url = page.url
-                if current_url and 'uuap' not in current_url and current_url not in ('', 'about:blank'):
-                    iprint("\n✓ 检测到登录成功，自动继续...")
-                    break
-                
-                elapsed = asyncio.get_event_loop().time() - login_start
-                if elapsed > login_timeout:
-                    iprint("\n✗ 登录超时，退出")
-                    await browser_manager.close(keep_browser=True)
-                    return
-                    
-                remaining = int(login_timeout - elapsed)
-                if int(elapsed) % 10 == 0:
-                    iprint(f"   等待登录中... ({remaining}秒后超时)")
-                    
-                await asyncio.sleep(login_check_interval)
-            except Exception as e:
-                iprint(f"   登录检测异常: {e}")
-                await asyncio.sleep(login_check_interval)
-        
+        if not await _wait_for_login(page):
+            await browser_manager.close(keep_browser=True)
+            return
         # 仅当用户手动登录后，才重新导航（避免冗余跳转）
         iprint("\n[导航] 验证登录状态...")
         await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
@@ -2995,11 +3012,29 @@ async def main_cli():
                 i, len(STAFF_IDS), history_manager=content_history
             )
         all_results.append(result)
-        
+
         if result['status'] == 'login_required':
-            iprint("\n⚠️ 会话失效，停止")
-            break
-        
+            iprint("\n⚠️ 会话失效，尝试重新登录...")
+            # 导航到 BASE_URL 触发 UUAP 重定向
+            try:
+                await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+            except Exception:
+                pass
+            if await _wait_for_login(page):
+                # 登录成功，将当前员工加入重试列表
+                staff_date = week_before if staff_id == MY_ID else targetweek
+                failed_tasks.append({
+                    'staff_id': staff_id,
+                    'date': staff_date,
+                    'desc': f"员工{i}",
+                    'index': i,
+                    'total': len(STAFF_IDS)
+                })
+                continue
+            else:
+                iprint("❌ 登录超时，停止抓取")
+                break
+
         if result['status'] == 'error':
             # 记录失败任务
             failed_tasks.append({
