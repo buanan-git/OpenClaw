@@ -25,53 +25,70 @@ class ConfigLoader:
     def __init__(self, script_name: str = None):
         if hasattr(self, 'initialized'):
             return
-        
+
+        # Debug flag: defaults to True so early diagnostic prints show during development.
+        # Will be updated from config after config is loaded.
+        self._debug = False
+
         try:
             # 判断运行环境
             self.is_frozen = getattr(sys, 'frozen', False)
             self.script_name = script_name or Path(sys.argv[0]).stem
-            
+
             # 确定基础路径
             if self.is_frozen:
-                # 打包后：EXE所在目录
+                # 打包后：
+                # - base_dir: EXE所在目录（用于写入数据，如日志、输出）
+                # - resource_dir: sys._MEIPASS（PyInstaller解压的内部资源目录，用于读取打包的资源）
                 self.base_dir = Path(sys.executable).parent.absolute()
-                print(f"[{self.script_name}] 运行模式: 打包EXE", file=sys.stderr)
-                print(f"[{self.script_name}] EXE目录: {self.base_dir}", file=sys.stderr)
+                self.resource_dir = Path(getattr(sys, '_MEIPASS', self.base_dir))
+                if self._debug:
+                    print(f"[{self.script_name}] 运行模式: 打包EXE", file=sys.stderr)
+                    print(f"[{self.script_name}] EXE目录: {self.base_dir}", file=sys.stderr)
+                    print(f"[{self.script_name}] 资源目录: {self.resource_dir}", file=sys.stderr)
             else:
                 # 开发环境：脚本所在目录
                 self.base_dir = Path(__file__).parent.absolute()
-                print(f"[{self.script_name}] 运行模式: 开发环境", file=sys.stderr)
-                print(f"[{self.script_name}] 脚本目录: {self.base_dir}", file=sys.stderr)
+                self.resource_dir = self.base_dir
+                if self._debug:
+                    print(f"[{self.script_name}] 运行模式: 开发环境", file=sys.stderr)
+                    print(f"[{self.script_name}] 脚本目录: {self.base_dir}", file=sys.stderr)
             
             # 为了兼容旧代码，设置 script_dir 属性
             self.script_dir = self.base_dir
             
             # 查找项目根目录（包含config目录的目录）
             self.project_root = self._find_project_root()
-            print(f"[{self.script_name}] 项目根目录: {self.project_root}", file=sys.stderr)
-            
+            if self._debug:
+                print(f"[{self.script_name}] 项目根目录: {self.project_root}", file=sys.stderr)
+
             # 查找配置文件
             self.config_file = self._find_config_file()
-            print(f"[{self.script_name}] 配置文件: {self.config_file}", file=sys.stderr)
-            
+            if self._debug:
+                print(f"[{self.script_name}] 配置文件: {self.config_file}", file=sys.stderr)
+
             # 加载配置
             self.config = self._load_config()
-            print(f"[{self.script_name}] 配置加载成功", file=sys.stderr)
-            print(f"[{self.script_name}] 配置键: {list(self.config.keys())}", file=sys.stderr)
+
+            # Update debug flag from config now that config is loaded
+            self._debug = self.config.get("logging", {}).get("debug", False)
+
+            if self._debug:
+                print(f"[{self.script_name}] 配置加载成功", file=sys.stderr)
+                print(f"[{self.script_name}] 配置键: {list(self.config.keys())}", file=sys.stderr)
             
             # 确保必要的目录存在
             self._ensure_directories()
-            
-            self.initialized = True
-            print(f"[{self.script_name}] ConfigLoader 初始化完成", file=sys.stderr)
 
             # ⭐ 添加路径验证
             weekly_report_dir = self.get_path("weekly_report_dir", create=False)
-            print(f"[{self.script_name}] 周报目录: {weekly_report_dir}", file=sys.stderr)
-            print(f"[{self.script_name}] 周报目录是否存在: {weekly_report_dir.exists()}", file=sys.stderr)
-            
+            if self._debug:
+                print(f"[{self.script_name}] 周报目录: {weekly_report_dir}", file=sys.stderr)
+                print(f"[{self.script_name}] 周报目录是否存在: {weekly_report_dir.exists()}", file=sys.stderr)
+
             self.initialized = True
-            print(f"[{self.script_name}] ConfigLoader 初始化完成", file=sys.stderr)
+            if self._debug:
+                print(f"[{self.script_name}] ConfigLoader 初始化完成", file=sys.stderr)
             
         except Exception as e:
             print(f"[{self.script_name}] 初始化出错: {e}", file=sys.stderr)
@@ -79,39 +96,51 @@ class ConfigLoader:
             raise
     
     def _find_project_root(self) -> Path:
-        """查找项目根目录（包含config目录的目录）"""
-        
+        """查找项目根目录（包含config目录的目录）
+
+        打包后优先使用 EXE 所在目录（base_dir），这样：
+        - 用户编辑的 config/config.json 能被读取
+        - browser_state.json 等运行时数据写在 EXE 目录下，更新时不丢失
+        - 只有当 EXE 目录没有 config/ 时，才回退到 _internal/（resource_dir）
+        """
+
         if self.is_frozen:
-            # 打包后：从EXE目录向上查找
-            current = self.base_dir
-            
-            # ⭐ 打包环境下，项目根目录应该是 dist 的上一级
-            # 例如：dist/ 的上一级是项目根目录
-            parent_dir = current.parent
-            if (parent_dir / "config").exists():
-                print(f"[{self.script_name}] 打包环境：找到项目根目录 {parent_dir}", file=sys.stderr)
-                return parent_dir
-            
-            # 向上查找最多3层
-            for _ in range(3):
+            # ⭐ 优先使用 EXE 目录（base_dir）：用户配置和运行时数据应在此
+            if (self.base_dir / "config").exists():
+                if self._debug:
+                    print(f"[{self.script_name}] 打包环境：使用EXE目录 {self.base_dir}", file=sys.stderr)
+                return self.base_dir
+
+            # 从EXE目录向上查找
+            current = self.base_dir.parent
+            for _ in range(2):
                 if (current / "config").exists():
-                    print(f"[{self.script_name}] 打包环境：找到项目根目录 {current}", file=sys.stderr)
+                    if self._debug:
+                        print(f"[{self.script_name}] 打包环境：找到外部配置目录 {current}", file=sys.stderr)
                     return current
                 parent = current.parent
-                if parent == current:  # 到根目录了
+                if parent == current:
                     break
                 current = parent
-            
-            # 默认返回当前目录的上一级
-            print(f"[{self.script_name}] 打包环境：使用默认项目根目录 {self.base_dir.parent}", file=sys.stderr)
-            return self.base_dir.parent
+
+            # 回退到 _internal/（打包的资源目录）
+            if (self.resource_dir / "config").exists():
+                if self._debug:
+                    print(f"[{self.script_name}] 打包环境：回退到资源目录 {self.resource_dir}", file=sys.stderr)
+                return self.resource_dir
+
+            if self._debug:
+                print(f"[{self.script_name}] 打包环境：使用EXE目录（默认） {self.base_dir}", file=sys.stderr)
+            return self.base_dir
         else:
             # 开发环境：脚本在 scripts/，项目根目录是上一级
             parent_dir = self.base_dir.parent
             if (parent_dir / "config").exists():
-                print(f"[{self.script_name}] 开发环境：找到项目根目录 {parent_dir}", file=sys.stderr)
+                if self._debug:
+                    print(f"[{self.script_name}] 开发环境：找到项目根目录 {parent_dir}", file=sys.stderr)
                 return parent_dir
-            print(f"[{self.script_name}] 开发环境：使用默认项目根目录 {self.base_dir}", file=sys.stderr)
+            if self._debug:
+                print(f"[{self.script_name}] 开发环境：使用默认项目根目录 {self.base_dir}", file=sys.stderr)
             return self.base_dir
     
     def _find_config_file(self) -> Path:
@@ -132,10 +161,12 @@ class ConfigLoader:
         ]
         
         # 添加调试信息
-        print(f"[{self.script_name}] 搜索配置文件:", file=sys.stderr)
+        if self._debug:
+            print(f"[{self.script_name}] 搜索配置文件:", file=sys.stderr)
         for loc in possible_locations:
             exists = "✓" if loc.exists() else "✗"
-            print(f"  [{exists}] {loc}", file=sys.stderr)
+            if self._debug:
+                print(f"  [{exists}] {loc}", file=sys.stderr)
             if loc.exists():
                 return loc
         
@@ -181,7 +212,8 @@ class ConfigLoader:
             for dir_path in dirs_to_create:
                 try:
                     dir_path.mkdir(parents=True, exist_ok=True)
-                    print(f"[{self.script_name}] 确保目录存在: {dir_path}", file=sys.stderr)
+                    if self._debug:
+                        print(f"[{self.script_name}] 确保目录存在: {dir_path}", file=sys.stderr)
                 except Exception as e:
                     print(f"[{self.script_name}] 创建目录失败 {dir_path}: {e}", file=sys.stderr)
         except Exception as e:
@@ -221,21 +253,32 @@ class ConfigLoader:
         if not path_str:
             path_str = default_paths.get(key)
             if path_str:
-                print(f"[{self.script_name}] 使用默认路径: {key} -> {path_str}", file=sys.stderr)
+                if self._debug:
+                    print(f"[{self.script_name}] 使用默认路径: {key} -> {path_str}", file=sys.stderr)
             else:
                 raise KeyError(f"[{self.script_name}] 配置中缺少路径: {key}")
         
         # 构建绝对路径
         full_path = self.project_root / path_str
-        
-        # ⭐ 添加调试信息，帮助定位问题
-        print(f"[{self.script_name}] 路径 {key} = {full_path}", file=sys.stderr)
+
+        # 打包环境下，只读资源（如prompts）可能仅存在于 _internal/ 中
+        # 如果 project_root 下不存在，回退到 resource_dir
+        if self.is_frozen and not full_path.exists() and self.resource_dir != self.project_root:
+            fallback_path = self.resource_dir / path_str
+            if fallback_path.exists():
+                if self._debug:
+                    print(f"[{self.script_name}] 路径 {key}: 回退到资源目录 {fallback_path}", file=sys.stderr)
+                return fallback_path
+
+        if self._debug:
+            print(f"[{self.script_name}] 路径 {key} = {full_path}", file=sys.stderr)
         
         # 自动创建目录
         if create and key.endswith("_dir") and not full_path.suffix:
             try:
                 full_path.mkdir(parents=True, exist_ok=True)
-                print(f"[{self.script_name}] 确保目录存在: {full_path}", file=sys.stderr)
+                if self._debug:
+                    print(f"[{self.script_name}] 确保目录存在: {full_path}", file=sys.stderr)
             except Exception as e:
                 print(f"[{self.script_name}] 创建目录失败 {full_path}: {e}", file=sys.stderr)
         
@@ -272,11 +315,17 @@ class ConfigLoader:
         # 如果name是绝对路径，直接返回
         if Path(name).is_absolute():
             return Path(name)
-        
+
         # 如果name已经是相对路径（包含config/prompts），直接基于项目根目录拼接
         if name.startswith("config/prompts/") or name.startswith("config\\prompts\\"):
-            return self.project_root / name
-        
+            path = self.project_root / name
+            # 打包环境：project_root下找不到时回退到 resource_dir
+            if self.is_frozen and not path.exists() and self.resource_dir != self.project_root:
+                fallback = self.resource_dir / name
+                if fallback.exists():
+                    return fallback
+            return path
+
         # 否则，拼接到prompts_dir
         prompts_dir = self.get_path("prompts_dir")
         return prompts_dir / name
@@ -489,7 +538,7 @@ class ConfigLoader:
                 }
             },
             "logging": {
-                "debug": True,
+                "debug": False,
                 "save_intermediate_files": True,
                 "log_level": "DEBUG"
             }
@@ -499,12 +548,17 @@ class ConfigLoader:
         with open(config_path, 'w', encoding='utf-8') as f:
             json.dump(default_config, f, ensure_ascii=False, indent=2)
         print(f"[{self.script_name}] 已创建默认配置文件: {config_path}", file=sys.stderr)
-    
+
     @property
     def browser_mode(self) -> str:
         """获取浏览器模式：headless/headful/auto"""
         return self.config.get("browser", {}).get("mode", "headful")
-    
+
+    @property
+    def debug_port_range(self) -> list:
+        """获取浏览器调试端口范围 [start, end]"""
+        return self.config.get("browser", {}).get("debug_port_range", [9222, 9299])
+
     @property
     def should_use_headless(self) -> bool:
         """判断是否应该使用无头模式"""
@@ -580,7 +634,7 @@ class ConfigLoader:
     def debug(self) -> bool:
         """是否调试模式"""
         logging_config = self.config.get("logging", {})
-        return logging_config.get("debug", True)
+        return logging_config.get("debug", False)
     
     @property
     def save_intermediate(self) -> bool:
@@ -603,11 +657,45 @@ class ConfigLoader:
     @property
     def log_files(self) -> Dict[str, str]:
         """获取日志文件路径配置"""
+        default_log_dir = os.path.join(self.project_root, "logs")
         return self.config.get("logging", {}).get("log_files", {
-            "debug": "D:\\OC_DEBUG.log",
-            "fatal": "D:\\FATAL_DEBUG.log",
-            "error": "D:\\OC_FATAL_ERROR.log"
+            "debug": os.path.join(default_log_dir, "OC_DEBUG.log"),
+            "fatal": os.path.join(default_log_dir, "FATAL_DEBUG.log"),
+            "error": os.path.join(default_log_dir, "OC_FATAL_ERROR.log")
         })
+
+
+import sys
+
+def safe_input(prompt: str = "", default: str = "") -> str:
+    """
+    安全的 input 函数，支持无控制台环境
+    
+    Args:
+        prompt: 提示信息
+        default: 默认返回值（无控制台时使用）
+    
+    Returns:
+        用户输入或默认值
+    """
+    try:
+        # 检查是否有可用的标准输入
+        if sys.stdin is None or not sys.stdin.isatty():
+            print(prompt, "(自动使用默认值)" if default else "")
+            return default
+        return input(prompt)
+    except (EOFError, OSError, RuntimeError):
+        # 无控制台环境
+        print(prompt, "(自动使用默认值)" if default else "")
+        return default
+
+def safe_input_or_skip(prompt: str = "") -> str:
+    """
+    在无控制台环境下跳过输入，直接返回空字符串
+    用于"按回车继续"类场景
+    """
+    return safe_input(prompt, default="")
+
 
 
 # ==================== 统一日志管理器 ====================
@@ -666,10 +754,16 @@ class Logger:
         elif config and hasattr(config, 'log_files'):
             self.log_files = config.log_files
         else:
+            # 默认日志路径：EXE所在目录或脚本所在目录的 logs/ 下
+            if getattr(sys, 'frozen', False):
+                _log_base = os.path.join(os.path.dirname(sys.executable), "logs")
+            else:
+                _log_base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs")
+            _log_base = os.path.abspath(_log_base)
             self.log_files = {
-                "debug": r"D:\OC_DEBUG.log",
-                "fatal": r"D:\FATAL_DEBUG.log",
-                "error": r"D:\OC_FATAL_ERROR.log"
+                "debug": os.path.join(_log_base, "OC_DEBUG.log"),
+                "fatal": os.path.join(_log_base, "FATAL_DEBUG.log"),
+                "error": os.path.join(_log_base, "OC_FATAL_ERROR.log")
             }
 
         self.initialized = True
@@ -689,6 +783,9 @@ class Logger:
     def _write_file(self, filepath: str, message: str):
         """写入日志文件"""
         try:
+            log_dir = os.path.dirname(filepath)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
             with open(filepath, "a", encoding="utf-8") as f:
                 f.write(message + "\n")
         except Exception as e:
@@ -704,7 +801,7 @@ class Logger:
         """调试日志"""
         if self.debug_mode:
             msg = self._format_message("DEBUG", message)
-            self._write_file(self.log_files.get("debug", r"D:\OC_DEBUG.log"), msg)
+            self._write_file(self.log_files.get("debug", "OC_DEBUG.log"), msg)
 
     def info(self, message: str):
         """信息日志"""
@@ -719,13 +816,13 @@ class Logger:
     def error(self, message: str):
         """错误日志"""
         msg = self._format_message("ERROR", message)
-        self._write_file(self.log_files.get("error", r"D:\OC_FATAL_ERROR.log"), msg)
+        self._write_file(self.log_files.get("error", "OC_FATAL_ERROR.log"), msg)
         print(f"[ERROR] {message}", flush=True)
 
     def fatal(self, message: str):
         """致命错误日志"""
         msg = self._format_message("FATAL", message)
-        self._write_file(self.log_files.get("fatal", r"D:\FATAL_DEBUG.log"), msg)
+        self._write_file(self.log_files.get("fatal", "FATAL_DEBUG.log"), msg)
         print(f"[FATAL] {message}", flush=True)
 
     # 兼容旧接口的别名

@@ -10,7 +10,7 @@ import os
 import re
 import json
 
-BASE_DIR = "D:/OpenClaw/JobsOfAndy/BaiduOKR_WeeklyReport"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
 MAIN_FILE = os.path.join(BASE_DIR, "main.py")
 

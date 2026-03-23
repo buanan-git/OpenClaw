@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m py_compile build.py)",
+      "Bash(python -m py_compile build_secure.py)",
+      "Bash(python -m py_compile build_nuitka.py)",
+      "Bash(python -m py_compile build_cross_platform.py)",
+      "Bash(python -m py_compile build_auto.py)",
+      "Bash(python scripts/build.py --help)",
+      "Bash(set PYTHONIOENCODING=utf-8)",
+      "Bash(python -X utf8 scripts/build.py)",
+      "Bash(python -X utf8 scripts/build_auto.py)",
+      "Bash(python -X utf8 scripts/build_cross_platform.py)",
+      "Bash(python -X utf8 -c \"import scripts.build_secure as bs; print\\(''build_secure.py 模块导入成功''\\)\")",
+      "Bash(python -c \":*)",
+      "Bash(cmd //c build.bat)",
+      "Bash(echo:*)",
+      "Bash(/mnt/c/Windows/System32/cmd.exe *)",
+      "WebSearch",
+      "WebFetch(domain:docs.anthropic.com)"
+    ]
+  }
+}

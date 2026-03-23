@@ -22,6 +22,7 @@ import asyncio
 import re
 import glob
 import os
+import shutil
 import platform  # 新增：用于获取系统信息
 import time
 import subprocess
@@ -37,6 +38,10 @@ from config_loader import ConfigLoader
 _libs_path = Path(__file__).parent.parent.parent / "libs"
 if _libs_path.exists():
     sys.path.insert(0, str(_libs_path))
+# 打包环境：browser_automation.pyc 与本脚本同目录
+_script_dir = str(Path(__file__).parent)
+if _script_dir not in sys.path:
+    sys.path.insert(0, _script_dir)
 
 try:
     from browser_automation import (
@@ -49,10 +54,10 @@ try:
         SelectorPriorityManager, PreloadManager
     )
     USE_AUTOMATION_MODULE = True
-    print("[导入] 成功加载 browser_automation 通用模块", flush=True)
+    pass  # dprint("[导入] 成功加载 browser_automation 通用模块")
 except ImportError as e:
-    print(f"[警告] 无法导入 browser_automation 模块: {e}", flush=True)
-    print("[警告] 将使用脚本内建的简化版本", flush=True)
+    print(f"[警告] 无法导入 browser_automation 模块: {e}", flush=True)  # dprint不可用，保留print
+    print("[警告] 将使用脚本内建的简化版本", flush=True)  # dprint不可用，保留print
     USE_AUTOMATION_MODULE = False
 
     # 定义简化的占位类，防止代码出错
@@ -137,19 +142,24 @@ except ImportError as e:
 
         def _get_available_port(self):
             """获取可用端口"""
-            ports = list(range(9223, 9300))
+            port_start, port_end = DEBUG_PORT_RANGE[0], DEBUG_PORT_RANGE[1]
+            ports = list(range(port_start + 1, port_end + 1))
             import random
             random.shuffle(ports)
             for port in ports:
                 if not self._is_port_in_use(port):
                     return port
-            return random.randint(9223, 9299)
+            return random.randint(port_start + 1, port_end)
 
         async def launch_new(self, url=None):
             if not CHROME_PATH: return False
             await self._cleanup_playwright()
             self.cdp_port = self._get_available_port()
-            cmd = [CHROME_PATH, f"--remote-debugging-port={self.cdp_port}", f"--user-data-dir={os.path.abspath(BROWSER_DEBUG_DIR)}", "--no-first-run", "--no-default-browser-check"]
+            cmd = [CHROME_PATH, f"--remote-debugging-port={self.cdp_port}", f"--user-data-dir={os.path.abspath(BROWSER_DEBUG_DIR)}", "--no-first-run", "--no-default-browser-check",
+                   "--disable-extensions", "--disable-background-networking", "--disable-default-apps", "--disable-sync", "--disable-translate",
+                   "--metrics-recording-only", "--mute-audio", "--no-sandbox",
+                   "--disable-gpu", "--disable-software-rasterizer", "--disable-dev-shm-usage",
+                   "--disable-blink-features=AutomationControlled"]
             if self.headless: cmd.extend(["--headless=new"])
             if url: cmd.append(url)
             try:
@@ -161,9 +171,9 @@ except ImportError as e:
                     creationflags=subprocess.CREATE_NO_WINDOW if platform.system()=="Windows" else 0
                 )
                 self.browser_pid = self.browser_process.pid
-                await asyncio.sleep(5)
+                await asyncio.sleep(2)  # 减少等待时间
                 self.playwright = await async_playwright().start()
-                for i in range(5):
+                for i in range(3):  # 减少重试次数
                     try:
                         self.browser = await self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{self.cdp_port}")
                         break
@@ -184,26 +194,98 @@ except ImportError as e:
                 return False
 
         async def ensure_page(self):
-            if not self.browser: return False
-            self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
-            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+            dprint("[DEBUG] ensure_page: 开始")
+            if not self.browser:
+                dprint("[DEBUG] ensure_page: browser 为空")
+                return False
+            dprint("[DEBUG] ensure_page: browser 存在")
+            try:
+                self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+                dprint("[DEBUG] ensure_page: context 获取成功")
+            except Exception as e:
+                dprint(f"[DEBUG] ensure_page: 获取context异常: {e}")
+                return False
+            try:
+                self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+                dprint("[DEBUG] ensure_page: page 获取成功")
+            except Exception as e:
+                dprint(f"[DEBUG] ensure_page: 获取page异常: {e}")
+                return False
             return True
 
         async def close(self, keep_browser=True):
-            if self.playwright:
-                await self.playwright.stop()
-                if not keep_browser:
-                    await self._cleanup_playwright()
-                    if self.browser_process:
-                        try:
-                            self.browser_process.terminate()
-                        except: pass
-                        self.browser_process = None
-                    if os.path.exists(self.state_file):
-                        try:
-                            os.remove(self.state_file)
-                        except: pass
-            self.browser = self.context = self.page = self.playwright = None
+            """关闭浏览器连接
+
+            Args:
+                keep_browser: True=保留浏览器进程供后续脚本复用，False=完全关闭浏览器
+            """
+            if keep_browser:
+                # 保存状态，供下一个脚本复用
+                self.save_state()
+                # 只断开引用，不断开连接，让浏览器继续运行
+                self.browser = self.context = self.page = self.playwright = None
+            else:
+                # 完全关闭：断开连接并终止浏览器进程
+                await self._cleanup_playwright()
+                if self.browser_process:
+                    try:
+                        self.browser_process.terminate()
+                    except: pass
+                    self.browser_process = None
+                # 删除状态文件
+                if os.path.exists(self.state_file):
+                    try:
+                        os.remove(self.state_file)
+                    except: pass
+                self.browser = self.context = self.page = self.playwright = None
+
+        async def reconnect_with_timeout(self, max_retries=3):
+            """Chrome 断连后尝试重连，最多重试指定次数
+
+            Args:
+                max_retries: 最大重试次数，默认3次
+            """
+            import time as _time
+            start = _time.time()
+            iprint(f"⚠️  浏览器连接断开，正在尝试重连（最多 {max_retries} 次）...")
+
+            for attempt in range(1, max_retries + 1):
+                elapsed = int(_time.time() - start)
+                iprint(f"  重连尝试 #{attempt}/{max_retries}（已用时 {elapsed}s）...")
+
+                await self._cleanup_playwright()
+
+                # 尝试1: 通过已有 CDP 端口重连
+                if self.cdp_port:
+                    try:
+                        self.playwright = await async_playwright().start()
+                        self.browser = await self.playwright.chromium.connect_over_cdp(
+                            f"http://127.0.0.1:{self.cdp_port}", timeout=10000)
+                        self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+                        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+                        iprint(f"  ✅ 重连成功！（第{attempt}次尝试，耗时 {int(_time.time() - start)}s）")
+                        return True
+                    except:
+                        await self._cleanup_playwright()
+
+                # 尝试2: 从状态文件恢复
+                if self.load_state() and self.cdp_port:
+                    try:
+                        self.playwright = await async_playwright().start()
+                        self.browser = await self.playwright.chromium.connect_over_cdp(
+                            f"http://127.0.0.1:{self.cdp_port}", timeout=10000)
+                        self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+                        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+                        iprint(f"  ✅ 通过状态文件重连成功！（第{attempt}次尝试，耗时 {int(_time.time() - start)}s）")
+                        return True
+                    except:
+                        await self._cleanup_playwright()
+
+                if attempt < max_retries:
+                    await asyncio.sleep(10)
+
+            iprint(f"❌ 重连失败（已尝试{max_retries}次），程序将自动退出。")
+            return False
 
     class HistoryManager:
         def __init__(self, *args, **kwargs): pass
@@ -229,6 +311,9 @@ STAFF_IDS = config.staff_ids
 TARGET_WEEK = config.target_week
 DEBUG = config.debug
 
+# 调试端口范围（从config读取）
+DEBUG_PORT_RANGE = config.debug_port_range
+
 # 设置自动化模块的调试模式
 set_automation_debug(DEBUG)
 
@@ -253,9 +338,6 @@ def dprint(*args, **kwargs):
     if DEBUG:
         print(*args, **kwargs, flush=True)
 
-# 设置DEBUG模式
-DEBUG = True
-
 # ==================== 浏览器复用工具 ====================
 
 # Chrome浏览器路径（Windows需要指定）
@@ -273,9 +355,13 @@ if platform.system() == "Windows":
         if os.path.exists(expanded_path):
             CHROME_PATH = expanded_path
             break
+elif platform.system() == "Darwin":
+    # macOS
+    _mac_chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    CHROME_PATH = _mac_chrome if os.path.exists(_mac_chrome) else (shutil.which("chromium") or "google-chrome")
 else:
-    # Linux/Mac
-    CHROME_PATH = "google-chrome"
+    # Linux
+    CHROME_PATH = shutil.which("google-chrome") or shutil.which("chromium") or "google-chrome"
 
 # 日期工具函数
 
@@ -433,7 +519,6 @@ def is_valid_content(text):
     
     for pattern in invalid_patterns:
         if re.search(pattern, text, re.IGNORECASE):
-            # print(f"      [过滤] '{text[:50]}...' 匹配到无效模式: {pattern}")
             return False
     
     # 检查是否只包含日期格式
@@ -478,9 +563,11 @@ def parse_weekly_report_structure_v10(full_text):
     """
     V10核心：解析三部分结构（增强过滤版）
     """
-    # 全局过滤：如果检测到"Hi卜安安同学"，抛弃后续所有内容
-    if 'Hi卜安安同学' in full_text:
-        full_text = full_text.split('Hi卜安安同学')[0]
+    # 全局过滤：如果检测到"HiXXX同学"欢迎语，抛弃后续所有内容
+    import re as _re
+    hi_match = _re.search(r'Hi.{1,10}同学', full_text)
+    if hi_match:
+        full_text = full_text[:hi_match.start()]
 
     lines = full_text.split('\n')
     lines = [l.strip() for l in lines if l.strip()]
@@ -500,7 +587,7 @@ def parse_weekly_report_structure_v10(full_text):
         if 'OKR' in line.upper() and '的' in line:
             result['okr_title'] = line
             name = extract_name_from_okr_header(line)
-            print(f"提取OKR标题和姓名：{result['okr_title']},{name}")
+            dprint(f"提取OKR标题和姓名：{result['okr_title']},{name}")
             if name:
                 result['employee_name'] = name
             okr_header_index = i
@@ -513,26 +600,25 @@ def parse_weekly_report_structure_v10(full_text):
         line = lines[i]
         if '本周工作总结' in line:
             if first_summary_found:
-                print(f"    [V10] 检测到第二个'本周工作总结'，第一部分内容获取完成")
+                dprint(f"    [V10] 检测到第二个'本周工作总结'，第一部分内容获取完成")
                 break
             first_summary_found = True
-            print(f"    [V10] 找到第一个'本周工作总结'，开始提取内容")
+            dprint(f"    [V10] 找到第一个'本周工作总结'，开始提取内容")
             i += 1
             while i < len(lines):
                 content_line = lines[i]
                 # 如果遇到第二个"本周工作总结"，停止
                 if '本周工作总结' in content_line:
-                    print(f"    [V10] 检测到第二个'本周工作总结'，停止提取")
+                    dprint(f"    [V10] 检测到第二个'本周工作总结'，停止提取")
                     break
                 # 如果遇到OKR标题或O/KR标题，停止
                 if 'OKR' in content_line.upper() or re.match(r'^[Oo]\d+', content_line) or re.match(r'^[Kk][Rr]\d+', content_line) or '本周工作' in content_line:
                     break
                 # 增强过滤：只添加有效的工作内容
                 if len(content_line) > 5 and is_valid_content(content_line) and not is_title_line(content_line):
-                    print(f"      [添加] 有效内容: {content_line[:80]}...")
+                    dprint(f"      [添加] 有效内容: {content_line[:80]}...")
                     result['part1_work_summary'].append(content_line)
                 # else:
-                    # print(f"      [过滤] 无效内容: {content_line[:80]}...")
                 i += 1
             continue
         i += 1
@@ -556,7 +642,7 @@ def parse_weekly_report_structure_v10(full_text):
             line = okr_lines[i]
             
             if part3_pattern.search(line):
-                print(f"    [V10] 检测到第三部分标题，停止OKR解析")
+                dprint(f"    [V10] 检测到第三部分标题，停止OKR解析")
                 break
             
             o_match = o_pattern.match(line)
@@ -575,7 +661,7 @@ def parse_weekly_report_structure_v10(full_text):
                     i += 1
                 
                 o_title = ' '.join(o_title_parts)
-                print(f"    [V10] O{o_num}标题(保留): {o_title[:100]}")
+                dprint(f"    [V10] O{o_num}标题(保留): {o_title[:100]}")
                 
                 current_o = {
                     'level': 1,
@@ -603,7 +689,7 @@ def parse_weekly_report_structure_v10(full_text):
                     i += 1
                 
                 kr_title = ' '.join(kr_title_parts)
-                print(f"    [V10] KR{kr_num}标题(保留): {kr_title[:100]}")
+                dprint(f"    [V10] KR{kr_num}标题(保留): {kr_title[:100]}")
                 
                 current_kr = {
                     'level': 2,
@@ -620,7 +706,7 @@ def parse_weekly_report_structure_v10(full_text):
                 content_after = line[len(weekly_match.group(0)):].strip()
                 content_after = re.sub(r'^[:：\s]+', '', content_after)
                 if content_after and is_valid_content(content_after) and not is_title_line(content_after):
-                    print(f"    [V10] 本周工作(首行): {content_after[:80]}")
+                    dprint(f"    [V10] 本周工作(首行): {content_after[:80]}")
                     current_kr['weekly_work'].append(content_after)
                 
                 i += 1
@@ -629,7 +715,7 @@ def parse_weekly_report_structure_v10(full_text):
                     if o_pattern.match(next_line) or kr_pattern.match(next_line) or part3_pattern.search(next_line):
                         break
                     if len(next_line.strip()) > 1 and is_valid_content(next_line) and not is_title_line(next_line):
-                        print(f"    [V10] 本周工作(续): {next_line.strip()[:80]}")
+                        dprint(f"    [V10] 本周工作(续): {next_line.strip()[:80]}")
                         current_kr['weekly_work'].append(next_line.strip())
                     i += 1
                 continue
@@ -641,11 +727,11 @@ def parse_weekly_report_structure_v10(full_text):
             for kr in o.get('key_results', []):
                 kr['weekly_work'] = deduplicate_lines(kr['weekly_work'], 0.85)
         
-        print(f"\n    [V10] 解析完成摘要:")
+        dprint(f"\n    [V10] 解析完成摘要:")
         for o in result['part2_okr_structure']:
-            print(f"      {o['id']}: {o['title'][:80]}")
+            dprint(f"      {o['id']}: {o['title'][:80]}")
             for kr in o.get('key_results', []):
-                print(f"        {kr['id']}: title={kr['title'][:60]}, work_items={len(kr['weekly_work'])}")
+                dprint(f"        {kr['id']}: title={kr['title'][:60]}, work_items={len(kr['weekly_work'])}")
     
     # 步骤4：提取第三部分（其他内容）- 增强过滤
     part3_keywords = {
@@ -668,10 +754,9 @@ def parse_weekly_report_structure_v10(full_text):
                         break
                     # 增强过滤：只添加有效的工作内容
                     if len(content) > 5 and is_valid_content(content) and not is_title_line(content):
-                        print(f"      [第三部分-{keyword}] 添加: {content[:80]}...")
+                        dprint(f"      [第三部分-{keyword}] 添加: {content[:80]}...")
                         part3_keywords[keyword].append(content)
                     # else:
-                        # print(f"      [第三部分-{keyword}] 过滤: {content[:80]}...")
                     j += 1
                 break
         
@@ -688,7 +773,7 @@ def extract_name_from_okr_header_enhanced(text):
     text = text.replace('\ufeff', '').replace('﻿', '')
     
     # 打印调试信息
-    print(f"[调试] 尝试从文本提取姓名: {text[:100]}")
+    dprint(f"[调试] 尝试从文本提取姓名: {text[:100]}")
     
     patterns = [
         r'([\u4e00-\u9fa5]{2,4})\s*的\s*OKR',
@@ -702,16 +787,16 @@ def extract_name_from_okr_header_enhanced(text):
         match = re.search(pattern, text)
         if match:
             name = match.group(1)
-            print(f"[调试] 通过模式 '{pattern}' 提取到姓名: {name}")
+            dprint(f"[调试] 通过模式 '{pattern}' 提取到姓名: {name}")
             return name
     
     # 如果都失败，尝试提取任何中文字符
     chinese_chars = re.findall(r'[\u4e00-\u9fa5]{2,4}', text)
     if chinese_chars:
-        print(f"[调试] 通过中文字符提取到姓名: {chinese_chars[0]}")
+        dprint(f"[调试] 通过中文字符提取到姓名: {chinese_chars[0]}")
         return chinese_chars[0]
     
-    print("[调试] 未提取到姓名")
+    dprint("[调试] 未提取到姓名")
     return None
 # ==================== V7核心：三部分结构提取 ====================
 
@@ -768,7 +853,7 @@ async def find_scroll_container(page):
 
 async def scroll_container_v10(page, selector, center):
     """V10：确保内容完整加载（优化版：根据元素类型决定滚动方式）"""
-    print("    滚动加载内容...", end=" ", flush=True)
+    dprint("    滚动加载内容...", end=" ")
     
     # 检查选择器是否可能是主要内容区域
     is_main_content = any(keyword in selector.lower() for keyword in ['content', 'weekly', 'main', 'report'])
@@ -815,8 +900,8 @@ async def scroll_container_v10(page, selector, center):
         for i in range(30):
             await page.mouse.wheel(0, 400)
             await asyncio.sleep(0.2)  # 优化：0.3秒 → 0.2秒
-    
-    print("✓")
+
+    dprint("✓")
 
 async def extract_clean_content(page, selector):
     """
@@ -917,7 +1002,7 @@ async def find_main_content_area_exact(page):
     精确定位周报内容区域 - 排除编辑器UI
     返回: 一个可靠的CSS选择器字符串
     """
-    print("  精确定位内容区域...")
+    dprint("  精确定位内容区域...")
 
     # 1. 首先找到包含"本周工作总结"的标题元素
     # 优化：使用循环尝试多个选择器
@@ -1051,7 +1136,7 @@ async def find_main_content_area_exact(page):
                     element_id = await content_container.get_attribute('id')
                     if element_id:
                         selector = f"#{element_id}"
-                        print(f"  找到精确内容区域 (ID): {selector}")
+                        dprint(f"  找到精确内容区域 (ID): {selector}")
                         return selector
                     
                     # 尝试获取class
@@ -1062,16 +1147,16 @@ async def find_main_content_area_exact(page):
                         for cls in classes:
                             if cls and len(cls) > 2 and not any(c.isdigit() for c in cls[-4:]):
                                 selector = f".{cls}"
-                                print(f"  找到精确内容区域 (class): {selector}")
+                                dprint(f"  找到精确内容区域 (class): {selector}")
                                 return selector
                     
                     # 如果都没有，返回xpath
-                    print(f"  找到精确内容区域 (元素)")
+                    dprint(f"  找到精确内容区域 (元素)")
                     return "xpath=//div[contains(@class, 'content')]"
                 except:
                     pass
     except Exception as e:
-        print(f"  精确查找异常: {e}")
+        dprint(f"  精确查找异常: {e}")
     
     # 2. 尝试查找编辑器的实际内容区域
     try:
@@ -1102,15 +1187,15 @@ async def find_main_content_area_exact(page):
                         # 快速检查是否包含太多UI元素
                         ui_count = sum(1 for ui in ['复制', 'AI', '图片'] if ui in text)
                         if ui_count <= 1:
-                            print(f"  找到编辑器内容区域: {selector}")
+                            dprint(f"  找到编辑器内容区域: {selector}")
                             return selector
             except:
                 continue
     except Exception as e:
-        print(f"  编辑器查找失败: {e}")
+        dprint(f"  编辑器查找失败: {e}")
     
     # 3. 如果都失败，回退到原有的智能定位
-    print("  使用原有的智能定位作为后备")
+    dprint("  使用原有的智能定位作为后备")
     return await find_main_content_area_original(page)
 
 async def find_main_content_area_with_history_exact(page, history_manager):
@@ -1151,7 +1236,7 @@ async def find_main_content_area_with_history_exact(page, history_manager):
                 if '本周工作总结' in text and 'OKR' in text:
                     # 额外验证：确保文本中包含O和KR标记
                     if 'O1' in text or 'O2' in text or 'O3' in text:
-                        print(f"  快速定位成功: {selector}")
+                        dprint(f"  快速定位成功: {selector}")
                         # 保存成功坐标到历史
                         center_x = box['x'] + box['width']/2
                         center_y = box['y'] + box['height']/2
@@ -1166,7 +1251,7 @@ async def find_main_content_area_with_history_exact(page, history_manager):
             x, y = best_coord['x'], best_coord['y']
             metadata = best_coord.get('metadata', {})
             
-            print(f"  [历史] 尝试坐标 ({x:.0f}, {y:.0f})")
+            dprint(f"  [历史] 尝试坐标 ({x:.0f}, {y:.0f})")
             
             # 直接获取该位置的元素
             element = await page.evaluate_handle(f"document.elementFromPoint({x}, {y})")
@@ -1174,7 +1259,7 @@ async def find_main_content_area_with_history_exact(page, history_manager):
                 # 快速验证
                 is_valid, _ = await validate_main_content_quick(element)
                 if is_valid:
-                    print(f"  [历史] 坐标点直接命中")
+                    dprint(f"  [历史] 坐标点直接命中")
                     box = await element.bounding_box()
                     selector = await get_selector_for_element_safe(page, element)
                     return selector
@@ -1182,7 +1267,7 @@ async def find_main_content_area_with_history_exact(page, history_manager):
             # 如果直接点没命中，缩小搜索半径到20px
             nearby_element = await find_element_nearby(page, x, y, quick_selectors, radius=20)
             if nearby_element:
-                print(f"  [历史] 附近20px内找到元素")
+                dprint(f"  [历史] 附近20px内找到元素")
                 box = await nearby_element.bounding_box()
                 selector = await get_selector_for_element_safe(page, nearby_element)
                 # 保存修正后的坐标
@@ -1192,7 +1277,7 @@ async def find_main_content_area_with_history_exact(page, history_manager):
                 return selector
         
         # ===== 第3步：如果都失败，使用精确定位 =====
-        print("  [历史] 未找到，使用精确定位")
+        dprint("  [历史] 未找到，使用精确定位")
         return await find_main_content_area_exact(page)
         
     except Exception as e:
@@ -1269,13 +1354,13 @@ async def find_main_content_area_original(page):
             if element and await element.is_visible():
                 text = await element.text_content()
                 if text and ("本周工作总结" in text or "OKR" in text):
-                    print(f"  通过CSS选择器定位成功: {selector}")
+                    dprint(f"  通过CSS选择器定位成功: {selector}")
                     return selector
         except Exception:
             continue
 
     # 2. 基于内容特征的智能定位
-    print("  CSS选择器失效，尝试基于内容特征定位...")
+    dprint("  CSS选择器失效，尝试基于内容特征定位...")
     try:
         title_element = await page.query_selector(
             "xpath=//*[contains(text(), '本周工作总结') or contains(text(), 'OKR进度')]"
@@ -1334,13 +1419,13 @@ async def find_main_content_area_original(page):
             }''', title_element)
             
             if main_content_selector:
-                print(f"  通过内容特征定位成功: {main_content_selector}")
+                dprint(f"  通过内容特征定位成功: {main_content_selector}")
                 return main_content_selector
     except Exception as e:
-        print(f"  内容特征定位失败: {e}")
+        dprint(f"  内容特征定位失败: {e}")
     
     # 3. 后备方案
-    print("  使用后备方案: body")
+    dprint("  使用后备方案: body")
     return "body"
 
 # ==================== 添加缺失的 find_main_content_area 函数 ====================
@@ -1458,7 +1543,7 @@ async def find_main_content_area_with_history(page, history_manager):
         # 尝试历史查找
         element = await finder.find_by_history(selectors, validate_main_content, search_radius=50)
         if element:
-            iprint("  [历史] 成功定位主要内容区域")
+            dprint("  [历史] 成功定位主要内容区域")
             # 保存成功的历史记录
             try:
                 box = await element.bounding_box()
@@ -1476,7 +1561,7 @@ async def find_main_content_area_with_history(page, history_manager):
                 return await find_main_content_area(page)
         
         # 如果历史查找失败，使用原有的智能定位
-        iprint("  [历史] 未找到，使用智能定位")
+        dprint("  [历史] 未找到，使用智能定位")
         selector = await find_main_content_area(page)
         
         # 保存智能定位的结果到历史
@@ -1549,36 +1634,46 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
     url = f"{BASE_URL}#/index?mode=steam&id={staff_id}&date=s{date}"
     progress = f"[{index}/{total}] " if index else ""
     
-    print(f"\n{'='*60}")
-    print(f"{progress}抓取: {desc}")
-    print(f"URL: {url}")
-    
+    iprint(f"\n{'='*60}")
+    iprint(f"{progress}抓取: {desc}")
+    dprint(f"URL: {url}")
+
     try:
-        print("  加载页面...", end=" ")
+        iprint("  加载页面...", end=" ")
         
         try:
             await page.goto(url, wait_until='domcontentloaded', timeout=60000)
         except Exception as nav_error:
-            current_url = page.url
+            # 浏览器断连时向上抛出，由调用方的 reconnect 逻辑处理
+            if _is_browser_disconnected(nav_error):
+                raise
+            # 网络不可达（DNS解析失败等）直接返回错误，不继续后续步骤
+            if _is_network_error(nav_error):
+                iprint(f"\n❌ 网络错误，无法访问目标页面: {nav_error}")
+                return {'id': staff_id, 'date': date, 'status': 'error', 'error': f'网络不可达: {nav_error}'}
+            try:
+                current_url = page.url
+            except Exception:
+                raise nav_error
             if 'uuap' in current_url:
-                print("\n⚠️  会话失效，需要重新登录")
+                iprint("\n⚠️  会话失效，需要重新登录")
                 return {'id': staff_id, 'date': date, 'status': 'login_required'}
-            print(f"\n⚠️  导航警告: {nav_error}")
+            iprint(f"\n⚠️  导航警告: {nav_error}")
         
         if index == 1 or index == 0:
-            print("(首次页面等待5秒)...", end=" ")
+            iprint("(首次页面等待5秒)...", end=" ")
             await asyncio.sleep(5)
         else:
             await asyncio.sleep(2)
-        print("✓")
-        
+        iprint("✓")
+
         current_url = page.url
         if 'uuap' in current_url:
-            print("需要登录")
+            iprint("需要登录")
             return {'id': staff_id, 'date': date, 'status': 'login_required'}
         
         # ===== 使用历史记录定位主要内容区域 =====
-        print("  定位主要内容区域...", end=" ")
+        iprint("  定位主要内容区域...", end=" ")
         try:
             if history_manager:
                 main_content_selector = await find_main_content_area_with_history_exact(page, history_manager)
@@ -1589,15 +1684,16 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
             if not main_content_selector or main_content_selector == 'undefined':
                 main_content_selector = "body"
                 
-            print(f"使用选择器: {main_content_selector}")
+            dprint(f"使用选择器: {main_content_selector}")
         except Exception as e:
-            print(f"定位失败: {e}, 使用body")
+            dprint(f"定位失败: {e}, 使用body")
             main_content_selector = "body"
-            import traceback
-            traceback.print_exc()
+            if DEBUG:
+                import traceback
+                traceback.print_exc()
         
         # 滚动主要内容区域而不是整个页面
-        print("  滚动加载内容...", end=" ")
+        iprint("  滚动加载内容...", end=" ")
         try:
             # 获取主要内容区域的位置
             element = await page.query_selector(main_content_selector)
@@ -1638,13 +1734,13 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
                 selector, center = await find_scroll_container(page)
                 await scroll_container_v10(page, selector, center)
         except Exception as e:
-            print(f"滚动失败: {e}, 使用备选方法")
+            dprint(f"滚动失败: {e}, 使用备选方法")
             selector, center = await find_scroll_container(page)
             await scroll_container_v10(page, selector, center)
-        print("✓")
-        
+        iprint("✓")
 
-        print("  提取主要内容...", end=" ")
+
+        iprint("  提取主要内容...", end=" ")
         # 暂时恢复简单的 innerText 提取
         if main_content_selector != "body":
             full_text = await page.evaluate('''
@@ -1659,15 +1755,15 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
         else:
             full_text = await page.evaluate('() => document.body.innerText')
         
-        print("  解析三部分结构...", end=" ")
+        iprint("  解析三部分结构...", end=" ")
         parsed = parse_weekly_report_structure_v10(full_text)
         employee_name = parsed.get('employee_name') or staff_id
-        print(f"姓名:{employee_name}, 工作总结:{len(parsed['part1_work_summary'])}条, O数量:{len(parsed['part2_okr_structure'])}")
-        
-        print("  第三部分统计...", end=" ")
+        iprint(f"姓名:{employee_name}, 工作总结:{len(parsed['part1_work_summary'])}条, O数量:{len(parsed['part2_okr_structure'])}")
+
+        iprint("  第三部分统计...", end=" ")
         metrics = parsed.get('part3_metrics', {})
         metrics_summary = ', '.join([f"{k}:{len(v)}条" for k, v in metrics.items()])
-        print(metrics_summary)
+        iprint(metrics_summary)
         
         safe_name = re.sub(r'[\\/*?:"<>|]', '_', employee_name) if employee_name else staff_id
         
@@ -1703,15 +1799,19 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
         with open(json_file, 'w', encoding='utf-8') as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
         
-        print(f"  ✓ 完成: {safe_name} (已保存 {json_file})")
+        iprint(f"  ✓ 完成: {safe_name} (已保存 {json_file})")
         
         return result
         
     except Exception as e:
-        print(f"\n✗ 失败: {e}")
-        import traceback
-        traceback.print_exc()
-        
+        # 浏览器断连时向上抛出，由调用方的 reconnect 逻辑处理
+        if _is_browser_disconnected(e):
+            raise
+        iprint(f"\n✗ 失败: {e}")
+        if DEBUG:
+            import traceback
+            traceback.print_exc()
+
         # 尝试截图保存错误现场 - 修改这里，不再使用 browser_manager
         try:
             # 使用 page 对象直接截图
@@ -1721,12 +1821,12 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 screenshot_file = screenshot_dir / f"error_{staff_id}_{timestamp}.png"
                 await page.screenshot(path=str(screenshot_file))
-                print(f"  错误截图已保存: {screenshot_file}")
+                iprint(f"  错误截图已保存: {screenshot_file}")
             else:
-                print("  无法截图：page对象不存在")
+                iprint("  无法截图：page对象不存在")
         except Exception as screenshot_error:
-            print(f"  截图失败: {screenshot_error}")
-            
+            iprint(f"  截图失败: {screenshot_error}")
+
         return {'id': staff_id, 'date': date, 'status': 'error', 'error': str(e)}
 
 # ==================== 整合功能（V10格式 - 优化版）====================
@@ -1735,16 +1835,16 @@ def integrate_weekly_reports_v10():
     targetweek = get_week_date(TARGET_WEEK)
     week_before = get_week_date(TARGET_WEEK+1)
 
-    print("\n" + "="*60)
-    print(f'整合周报...{targetweek}_周报.json')
-    print(f'整合周报...{week_before}_周报.json')
+    iprint("\n" + "="*60)
+    iprint(f'整合周报...{targetweek}_周报.json')
+    iprint(f'整合周报...{week_before}_周报.json')
 
     reports_dict = {}
     # 读取所有周报文件到字典，方便按ID查找
-    # 定义需要查找的所有文件模式
+    # 定义需要查找的所有文件模式（使用 WEEKLYREPORT_DIR 变量）
     patterns = [
-        f'WeeklyReport/*{targetweek}*_周报.json',
-        f'WeeklyReport/*{week_before}*_周报.json'
+        os.path.join(WEEKLYREPORT_DIR, f'*{targetweek}*_周报.json'),
+        os.path.join(WEEKLYREPORT_DIR, f'*{week_before}*_周报.json')
     ]
     # 遍历所有匹配模式的文件
     for pattern in patterns:
@@ -1756,12 +1856,12 @@ def integrate_weekly_reports_v10():
                     if staff_id:
                         reports_dict[staff_id] = report
                     else:
-                        print(f"  警告: 文件 {file} 缺少ID字段")
+                        iprint(f"  警告: 文件 {file} 缺少ID字段")
             except Exception as e:
-                print(f"  警告: 无法读取 {file} - {e}")
+                iprint(f"  警告: 无法读取 {file} - {e}")
     
     if not reports_dict:
-        print("  ✗ 未找到周报文件")
+        iprint("  ✗ 未找到周报文件")
         return None
     
     # ===== 按照 STAFF_IDS 顺序合并 =====
@@ -1771,24 +1871,24 @@ def integrate_weekly_reports_v10():
     for staff_id in STAFF_IDS:
         if staff_id in reports_dict:
             ordered_reports.append(reports_dict[staff_id])
-            print(f"  ✓ 添加: {staff_id}")
+            dprint(f"  ✓ 添加: {staff_id}")
         else:
             missing_ids.append(staff_id)
-            print(f"  ⚠️ 缺失: {staff_id}")
+            iprint(f"  ⚠️ 缺失: {staff_id}")
     
     # 添加不在STAFF_IDS中的其他人员（如果有）
     other_reports = []
     for staff_id, report in reports_dict.items():
         if staff_id not in STAFF_IDS:
             other_reports.append(report)
-            print(f"  ➕ 额外: {staff_id} (不在配置列表中)")
+            dprint(f"  ➕ 额外: {staff_id} (不在配置列表中)")
     
     if other_reports:
         ordered_reports.extend(other_reports)
     
-    print(f"\n  共加载 {len(ordered_reports)} 份周报 (配置列表 {len(STAFF_IDS)} 人，缺失 {len(missing_ids)} 人)")
+    iprint(f"\n  共加载 {len(ordered_reports)} 份周报 (配置列表 {len(STAFF_IDS)} 人，缺失 {len(missing_ids)} 人)")
     if missing_ids:
-        print(f"  缺失人员: {missing_ids}")
+        iprint(f"  缺失人员: {missing_ids}")
     
     # 生成团队周报
     team_report = generate_team_weekly_v10(ordered_reports)
@@ -1801,13 +1901,13 @@ def integrate_weekly_reports_v10():
     # 保存JSON文件
     with open(json_file, 'w', encoding='utf-8') as f:
         json.dump(team_report, f, ensure_ascii=False, indent=2)
-    print(f"  ✓ 团队周报(JSON): {json_file}")
+    iprint(f"  ✓ 团队周报(JSON): {json_file}")
     
     # 生成Markdown版本
     team_md = generate_team_weekly_markdown_v10(team_report)
     with open(md_file, 'w', encoding='utf-8') as f:
         f.write(team_md)
-    print(f"  ✓ 团队周报(Markdown): {md_file}")
+    iprint(f"  ✓ 团队周报(Markdown): {md_file}")
     
     
     return {
@@ -1871,7 +1971,7 @@ def generate_team_weekly_v10(reports):
             break
     
     if not my_report:
-        print(f"  [警告] 未找到基准员工 {MY_ID} 的周报，将使用第一个报告作为基准")
+        iprint(f"  [警告] 未找到基准员工 {MY_ID} 的周报，将使用第一个报告作为基准")
         my_report = reports[0] if reports else None
     
     if not my_report:
@@ -1879,7 +1979,7 @@ def generate_team_weekly_v10(reports):
     
     # 获取基准员工的OKR结构（保留完整标题）
     base_okr_structure = my_report.get('content', {}).get('part2_okr_structure', [])
-    print(f"\n  [基准] 使用 {MY_ID} 的OKR结构作为模板")
+    dprint(f"\n  [基准] 使用 {MY_ID} 的OKR结构作为模板")
     
     # 创建合并用的本周工作映射 (O_id -> KR_id -> [weekly_work_items])
     weekly_work_map = {}
@@ -1899,36 +1999,26 @@ def generate_team_weekly_v10(reports):
     # 2. 按照STAFF_IDS顺序处理报告
     processed_ids = set()
     
-    # 先处理MY_ID
+    # 先处理MY_ID：仅提取OKR结构作为框架模板，不合并具体内容
     if my_report:
         staff_id = my_report.get('id', '')
         staff_name = my_report.get('name', '')
-        print(f"  [处理] 基准: {staff_id} - {staff_name}")
-        
+        dprint(f"  [处理] 基准(仅框架): {staff_id} - {staff_name}")
+
         content = my_report.get('content', {})
-        part1 = content.get('part1_work_summary', [])
-        all_part1.extend(part1)
-        
-        metrics = content.get('part3_metrics', {})
-        for key in all_metrics.keys():
-            if key in metrics:
-                all_metrics[key].extend(metrics[key])
-        
-        # 收集基准员工的本周工作
+
+        # 只初始化weekly_work_map的结构（O/KR映射），不填入MY_ID的工作内容
         okr_structure = content.get('part2_okr_structure', [])
         for o in okr_structure:
             o_id = o.get('id', '')
             if o_id not in weekly_work_map:
                 weekly_work_map[o_id] = {}
-            
+
             for kr in o.get('key_results', []):
                 kr_id = kr.get('id', '')
                 if kr_id not in weekly_work_map[o_id]:
                     weekly_work_map[o_id][kr_id] = []
-                
-                weekly_work = kr.get('weekly_work', [])
-                weekly_work_map[o_id][kr_id].extend(weekly_work)
-        
+
         processed_ids.add(staff_id)
     
     # 然后按照STAFF_IDS顺序处理其他人员
@@ -1944,7 +2034,7 @@ def generate_team_weekly_v10(reports):
         
         if found_report:
             staff_name = found_report.get('name', '')
-            print(f"  [处理] {staff_id} - {staff_name}")
+            dprint(f"  [处理] {staff_id} - {staff_name}")
             
             content = found_report.get('content', {})
             
@@ -1967,20 +2057,20 @@ def generate_team_weekly_v10(reports):
                         if kr_id in weekly_work_map[o_id]:
                             weekly_work = kr.get('weekly_work', [])
                             weekly_work_map[o_id][kr_id].extend(weekly_work)
-                            print(f"    匹配到 {o_id} {kr_id}: 添加 {len(weekly_work)} 条工作项")
+                            dprint(f"    匹配到 {o_id} {kr_id}: 添加 {len(weekly_work)} 条工作项")
                 else:
-                    print(f"    [警告] 报告中的 {o_id} 不在基准结构中，跳过")
+                    dprint(f"    [警告] 报告中的 {o_id} 不在基准结构中，跳过")
             
             processed_ids.add(staff_id)
         else:
-            print(f"  [缺失] 未找到 {staff_id} 的周报")
+            dprint(f"  [缺失] 未找到 {staff_id} 的周报")
     
     # 处理不在STAFF_IDS中的其他人员（如果有）
     for report in reports:
         staff_id = report.get('id', '')
         if staff_id not in processed_ids:
             staff_name = report.get('name', '')
-            print(f"  [额外] {staff_id} - {staff_name}")
+            dprint(f"  [额外] {staff_id} - {staff_name}")
             
             content = report.get('content', {})
             
@@ -2025,7 +2115,7 @@ def generate_team_weekly_v10(reports):
             # 删除filter_hi_content调用
             weekly_work = deduplicate_lines(weekly_work, 0.85)
             
-            print(f"    [合并] {o_id} {kr_id}: 共 {len(weekly_work)} 条工作项")
+            dprint(f"    [合并] {o_id} {kr_id}: 共 {len(weekly_work)} 条工作项")
             
             optimized_krs.append({
                 'id': kr_id,
@@ -2361,6 +2451,53 @@ async def analyze_page(page, context=""):
     dprint(f"  当前URL: {page.url}")
 
 
+# ==================== 浏览器断连检测 ====================
+def _is_browser_disconnected(error):
+    """检测异常是否为浏览器断连"""
+    err_str = str(error).lower()
+    disconnect_keywords = [
+        "browser has been closed", "browser closed", "target closed",
+        "connection refused", "disconnected", "not connected",
+        "cdp session closed", "page closed", "context closed",
+    ]
+    return any(kw in err_str for kw in disconnect_keywords)
+
+def _is_network_error(error):
+    """检测异常是否为网络不可达（DNS解析失败、连接超时等致命网络错误）"""
+    err_str = str(error).lower()
+    network_keywords = [
+        "net::err_name_not_resolved",
+        "net::err_connection_refused",
+        "net::err_connection_timed_out",
+        "net::err_internet_disconnected",
+        "net::err_network_changed",
+        "net::err_address_unreachable",
+        "net::err_connection_reset",
+        "net::err_network_io_suspended",
+    ]
+    return any(kw in err_str for kw in network_keywords)
+
+async def _is_page_unreachable(page):
+    """检测页面是否显示网络错误（无法访问此网站、DNS解析失败等）"""
+    try:
+        # 检查页面标题和内容是否包含错误标识
+        title = await page.title()
+        title_lower = title.lower() if title else ""
+        # Chrome 错误页面的标题通常含有目标域名或为空
+        body_text = await page.evaluate("document.body ? document.body.innerText.substring(0, 500) : ''")
+        body_lower = body_text.lower() if body_text else ""
+        error_indicators = [
+            "无法访问此网站", "无法访问此页面",
+            "err_name_not_resolved", "err_connection_refused",
+            "err_connection_timed_out", "err_internet_disconnected",
+            "err_address_unreachable",
+            "this site can't be reached", "this page isn't working",
+            "dns_probe_finished", "took too long to respond",
+        ]
+        return any(indicator in body_lower or indicator in title_lower for indicator in error_indicators)
+    except Exception:
+        return False
+
 # ==================== 新增：模块化导出函数 ====================
 
 async def fetch_okr_data(weeks_ago=0):
@@ -2373,9 +2510,9 @@ async def fetch_okr_data(weeks_ago=0):
     TARGET_WEEK = weeks_ago
     
     # 创建浏览器管理器
-    iprint(f"[浏览器] 外部模块加载状态: {USE_AUTOMATION_MODULE}")
-    iprint(f"[浏览器] 状态文件: {BROWSER_STATE_FILE}")
-    iprint(f"[浏览器] 状态文件存在: {os.path.exists(str(BROWSER_STATE_FILE))}")
+    dprint(f"[浏览器] 外部模块加载状态: {USE_AUTOMATION_MODULE}")
+    dprint(f"[浏览器] 状态文件: {BROWSER_STATE_FILE}")
+    dprint(f"[浏览器] 状态文件存在: {os.path.exists(str(BROWSER_STATE_FILE))}")
 
     # 传递 config 和 state_file 参数，确保状态文件被正确保存
     if USE_AUTOMATION_MODULE:
@@ -2394,12 +2531,12 @@ async def fetch_okr_data(weeks_ago=0):
     # 尝试连接已有浏览器或启动新浏览器
     browser_connected = False
     if browser_manager.load_state():
-        iprint(f"[浏览器] 加载状态成功: 端口={browser_manager.cdp_port}, PID={browser_manager.browser_pid}")
+        dprint(f"[浏览器] 加载状态成功: 端口={browser_manager.cdp_port}, PID={browser_manager.browser_pid}")
         browser_connected = await browser_manager.connect_to_existing()
         if not browser_connected:
-            iprint("[浏览器] 连接已存在的浏览器失败")
+            dprint("[浏览器] 连接已存在的浏览器失败")
     else:
-        iprint("[浏览器] 加载状态失败或浏览器进程不存在")
+        dprint("[浏览器] 加载状态失败或浏览器进程不存在")
 
     if not browser_connected:
         iprint("\n[浏览器] 启动新浏览器...")
@@ -2411,21 +2548,56 @@ async def fetch_okr_data(weeks_ago=0):
     await asyncio.sleep(5)
     
     # 确保页面实例存在
-    await browser_manager.ensure_page()
+    dprint("[DEBUG] 调用 ensure_page()...")
+    try:
+        page_result = await browser_manager.ensure_page()
+        dprint(f"[DEBUG] ensure_page() 返回: {page_result}")
+    except Exception as e:
+        dprint(f"[DEBUG] ensure_page() 异常: {e}")
+        if DEBUG:
+            import traceback
+            traceback.print_exc()
+        return None
     page = browser_manager.page
+    if not page:
+        dprint("[DEBUG] page 为空，退出")
+        return None
+    dprint(f"[DEBUG] page 实例获取成功，当前URL: {page.url}")
 
     # 获取当前URL并判断是否需要初始导航
-    current_url = page.url
+    dprint("[DEBUG] 获取当前URL...")
+    try:
+        current_url = page.url
+        dprint(f"[DEBUG] 当前URL: {current_url}")
+    except Exception as e:
+        dprint(f"[DEBUG] 获取URL异常: {e}")
+        current_url = ""
+    
     if BASE_URL not in current_url:
         iprint(f"\n[导航] 当前URL: {current_url}，导航到目标页面...")
+        dprint(f"[DEBUG] 开始 page.goto({BASE_URL})...")
         try:
             await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+            dprint("[DEBUG] page.goto() 成功")
         except asyncio.TimeoutError:
             iprint("[!] 页面加载超时，重试一次...")
+            dprint("[DEBUG] 重试 page.goto()...")
             await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+            dprint("[DEBUG] 重试成功")
+        except Exception as e:
+            if _is_network_error(e):
+                iprint(f"\n❌ 网络错误，无法访问OKR系统: {e}")
+                iprint("   请检查网络连接或VPN是否已开启")
+                await browser_manager.close(keep_browser=True)
+                return None
+            dprint(f"[DEBUG] page.goto() 异常: {e}")
+            if DEBUG:
+                import traceback
+                traceback.print_exc()
         iprint("[浏览器] 等待浏览器加载完成...")
         await asyncio.sleep(5)
         current_url = page.url
+        dprint(f"[DEBUG] 导航后URL: {current_url}")
 
     # 分析页面并检查登录状态
     await analyze_page(page, "当前页面")
@@ -2433,13 +2605,51 @@ async def fetch_okr_data(weeks_ago=0):
     if (current_url and 'uuap' in current_url) or current_url in ('', 'about:blank'):
         need_login = True
 
-    # 引导用户登录
+    # 检查页面是否显示网络错误（"无法访问此网站"等）
+    if not need_login and await _is_page_unreachable(page):
+        iprint("\n❌ 页面无法访问（可能是网络不通或VPN未连接）")
+        iprint("   请检查网络连接后重试")
+        await browser_manager.close(keep_browser=True)
+        return None
+
+    # 引导用户登录（自动检测登录状态）
     if need_login:
         iprint("\n" + "="*60)
         iprint("⚠️  请在浏览器中完成OKR系统登录")
-        iprint("   登录完成后请确保停留在目标页面再按Enter")
+        iprint("   登录完成后将自动继续...")
         iprint("="*60)
-        await asyncio.get_event_loop().run_in_executor(None, input, "\n登录完成后按 Enter...")
+        
+        # 自动等待登录完成（轮询检测）
+        login_timeout = 300  # 5分钟超时
+        login_check_interval = 2  # 每2秒检测一次
+        login_start = asyncio.get_event_loop().time()
+        
+        while True:
+            try:
+                # 检测是否已登录（URL不再包含uuap）
+                dprint(f"[DEBUG] 检测登录状态...")
+                current_url = page.url
+                dprint(f"[DEBUG] 当前URL: {current_url}")
+                if current_url and 'uuap' not in current_url and current_url not in ('', 'about:blank'):
+                    iprint("\n✓ 检测到登录成功，自动继续...")
+                    break
+                
+                # 检查超时
+                elapsed = asyncio.get_event_loop().time() - login_start
+                if elapsed > login_timeout:
+                    iprint("\n✗ 登录超时，退出")
+                    await browser_manager.close(keep_browser=True)
+                    return
+                    
+                # 显示等待状态
+                remaining = int(login_timeout - elapsed)
+                if int(elapsed) % 10 == 0:  # 每10秒提示一次
+                    iprint(f"   等待登录中... ({remaining}秒后超时)")
+                    
+                await asyncio.sleep(login_check_interval)
+            except Exception as e:
+                iprint(f"   登录检测异常: {e}")
+                await asyncio.sleep(login_check_interval)
         
         iprint("\n[导航] 验证登录状态...")
         await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
@@ -2464,17 +2674,39 @@ async def fetch_okr_data(weeks_ago=0):
     iprint(f"{'='*60}")
 
     for i, staff_id in enumerate(STAFF_IDS, 1):
-        if staff_id == MY_ID:
-            iprint(f"抓取本人 {staff_id} 目标周的上周周报")
-            result = await fetch_single_staff_v10(page, staff_id, week_before, f"员工{i}", i, len(STAFF_IDS))
-        else:
-            result = await fetch_single_staff_v10(page, staff_id, targetweek, f"员工{i}", i, len(STAFF_IDS))
+        try:
+            if staff_id == MY_ID:
+                iprint(f"抓取本人 {staff_id} 目标周的上周周报")
+                result = await fetch_single_staff_v10(page, staff_id, week_before, f"员工{i}", i, len(STAFF_IDS))
+            else:
+                result = await fetch_single_staff_v10(page, staff_id, targetweek, f"员工{i}", i, len(STAFF_IDS))
+        except Exception as e:
+            if _is_browser_disconnected(e):
+                iprint(f"\n⚠️  抓取员工{i}时浏览器断连，尝试重连...")
+                if await browser_manager.reconnect_with_timeout(max_retries=3):
+                    page = browser_manager.page
+                    # 重连成功，重试当前员工
+                    try:
+                        if staff_id == MY_ID:
+                            result = await fetch_single_staff_v10(page, staff_id, week_before, f"员工{i}(重连后)", i, len(STAFF_IDS))
+                        else:
+                            result = await fetch_single_staff_v10(page, staff_id, targetweek, f"员工{i}(重连后)", i, len(STAFF_IDS))
+                    except Exception:
+                        iprint(f"❌ 重连后抓取员工{i}仍然失败")
+                        result = {'id': staff_id, 'date': targetweek, 'status': 'error', 'error': str(e)}
+                else:
+                    iprint("❌ 浏览器重连失败，程序退出")
+                    return None
+            else:
+                iprint(f"❌ 抓取员工{i}异常: {e}")
+                result = {'id': staff_id, 'date': targetweek, 'status': 'error', 'error': str(e)}
+
         all_results.append(result)
-        
+
         if result['status'] == 'login_required':
             iprint("\n⚠️ 会话失效，停止")
             break
-        
+
         if result['status'] == 'error':
             failed_tasks.append({
                 'staff_id': staff_id,
@@ -2483,29 +2715,47 @@ async def fetch_okr_data(weeks_ago=0):
                 'index': i,
                 'total': len(STAFF_IDS)
             })
-    
+
     # 重试失败页面
     if failed_tasks:
         iprint(f"\n{'='*60}")
         iprint(f"重试机制：{len(failed_tasks)} 个页面需要重试")
         iprint(f"{'='*60}")
-        
+
         for task in failed_tasks:
             iprint(f"\n重试: {task['desc']}")
-            result = await fetch_single_staff_v10(
-                page, 
-                task['staff_id'], 
-                task['date'], 
-                task['desc'] + "(重试)", 
-                task['index'], 
-                task['total']
-            )
-            
+            try:
+                result = await fetch_single_staff_v10(
+                    page,
+                    task['staff_id'],
+                    task['date'],
+                    task['desc'] + "(重试)",
+                    task['index'],
+                    task['total']
+                )
+            except Exception as e:
+                if _is_browser_disconnected(e):
+                    iprint(f"\n⚠️  重试时浏览器断连，尝试重连...")
+                    if await browser_manager.reconnect_with_timeout(max_retries=3):
+                        page = browser_manager.page
+                        try:
+                            result = await fetch_single_staff_v10(
+                                page, task['staff_id'], task['date'],
+                                task['desc'] + "(重连后重试)", task['index'], task['total']
+                            )
+                        except Exception:
+                            result = {'id': task['staff_id'], 'date': task['date'], 'status': 'error'}
+                    else:
+                        iprint("❌ 浏览器重连失败，程序退出")
+                        return None
+                else:
+                    result = {'id': task['staff_id'], 'date': task['date'], 'status': 'error'}
+
             for i, r in enumerate(all_results):
                 if r['id'] == task['staff_id'] and r['date'] == task['date']:
                     all_results[i] = result
                     break
-            
+
             await asyncio.sleep(1)
     
     # 整合团队周报
@@ -2557,14 +2807,14 @@ async def main_cli():
         # 命令行参数优先级最高
         try:
             TARGET_WEEK = int(sys.argv[1])
-            print(f"📋 使用命令行参数: 周数={TARGET_WEEK}")
+            iprint(f"使用命令行参数: 周数={TARGET_WEEK}")
         except ValueError:
-            print(f"❌ 错误：参数「{sys.argv[1]}」不是有效数字！")
+            iprint(f"错误：参数「{sys.argv[1]}」不是有效数字！")
             return
     else:
         # 使用配置文件默认值
         TARGET_WEEK = config.target_week
-        print(f"📋 使用配置文件: 周数={TARGET_WEEK}")
+        iprint(f"使用配置文件: 周数={TARGET_WEEK}")
     
     # 2. 确定平台：优先级 命令行参数 > 配置文件
     if len(sys.argv) > 2:
@@ -2572,37 +2822,37 @@ async def main_cli():
         platform_arg = sys.argv[2].upper()
         if platform_arg in ["BS", "DS", "DB", "KM"]:
             LLM_PLATFORM = platform_arg
-            print(f"📋 使用命令行参数: 平台={LLM_PLATFORM}")
+            iprint(f"使用命令行参数: 平台={LLM_PLATFORM}")
     else:
         # 使用配置文件默认值
         LLM_PLATFORM = config.default_platform
-        print(f"📋 使用配置文件: 平台={LLM_PLATFORM}")
+        iprint(f"使用配置文件: 平台={LLM_PLATFORM}")
     
     # 显示最终使用的参数
-    print(f"\n🚀 最终运行参数:")
-    print(f"   - 目标周: {TARGET_WEEK} ({'本周' if TARGET_WEEK==0 else '上周' if TARGET_WEEK==1 else '上上周'})")
-    print(f"   - 平台: {LLM_PLATFORM}")
-    print("="*60 + "\n")
+    iprint(f"\n最终运行参数:")
+    iprint(f"   - 目标周: {TARGET_WEEK} ({'本周' if TARGET_WEEK==0 else '上周' if TARGET_WEEK==1 else '上上周'})")
+    iprint(f"   - 平台: {LLM_PLATFORM}")
+    iprint("="*60 + "\n")
     
     targetweek = get_week_date(TARGET_WEEK)
     week_before = get_week_date(TARGET_WEEK+1)
     
-    print("="*60)
-    print(" "*15 + "百度OKR周报抓取")
-    print("="*60)
-    print("\n【V10优化版】")
-    print("  ✓ O1/O2/O3标题严格提取整行内容（包括标记后的所有文字）")
-    print("  ✓ KR1/KR2/KR3标题严格放入title字段（绝不混入weekly_work）")
-    print("  ✓ 本人和下属抓取逻辑完全一致")
-    print("  ✓ 第一部分：本周工作总结（支持多次出现合并）")
-    print("  ✓ 第二部分：OKR进度（三级表格结构）")
-    print("  ✓ 第三部分：业务核心指标、主要项目、下周重点工作")
-    print("  ✓ 新增：首次页面等待5秒")
-    print("  ✓ 新增：失败页面自动重试机制（最多1次）")
-    print("  ✓ 【优化】团队周报改为JSON格式（类似个人周报）")
-    print("  ✓ 【优化】OKR标题去重：去掉重复的 O1/O2/O3/KR1/KR2/KR3 字样，保留一个")
-    print("  ✓ 【新增】浏览器持久化复用：保存浏览器信息，下次可复用当前浏览器（参考工时脚本实现）")
-    print(f"\n日期: 获取目标周{targetweek}, 获取目标周的上一周{week_before}")
+    iprint("="*60)
+    iprint(" "*15 + "百度OKR周报抓取")
+    iprint("="*60)
+    dprint("\n【V10优化版】")
+    dprint("  ✓ O1/O2/O3标题严格提取整行内容（包括标记后的所有文字）")
+    dprint("  ✓ KR1/KR2/KR3标题严格放入title字段（绝不混入weekly_work）")
+    dprint("  ✓ 本人和下属抓取逻辑完全一致")
+    dprint("  ✓ 第一部分：本周工作总结（支持多次出现合并）")
+    dprint("  ✓ 第二部分：OKR进度（三级表格结构）")
+    dprint("  ✓ 第三部分：业务核心指标、主要项目、下周重点工作")
+    dprint("  ✓ 新增：首次页面等待5秒")
+    dprint("  ✓ 新增：失败页面自动重试机制（最多1次）")
+    dprint("  ✓ 【优化】团队周报改为JSON格式（类似个人周报）")
+    dprint("  ✓ 【优化】OKR标题去重：去掉重复的 O1/O2/O3/KR1/KR2/KR3 字样，保留一个")
+    dprint("  ✓ 【新增】浏览器持久化复用：保存浏览器信息，下次可复用当前浏览器（参考工时脚本实现）")
+    iprint(f"\n日期: 获取目标周{targetweek}, 获取目标周的上一周{week_before}")
 
     if USE_AUTOMATION_MODULE:
         # 使用通用模块的 BrowserManager
@@ -2641,7 +2891,7 @@ async def main_cli():
             config=config,
             base_dir=BASE_DIR
         )
-        iprint(f"[历史] 已初始化主要内容区域历史记录")
+        dprint(f"[历史] 已初始化主要内容区域历史记录")
 
     # 3. 获取当前URL并判断是否需要初始导航
     current_url = page.url
@@ -2653,6 +2903,12 @@ async def main_cli():
         except asyncio.TimeoutError:
             iprint("[!] 页面加载超时，重试一次...")
             await page.goto(BASE_URL, wait_until='domcontentloaded', timeout=30000)
+        except Exception as e:
+            if _is_network_error(e):
+                iprint(f"\n❌ 网络错误，无法访问OKR系统: {e}")
+                iprint("   请检查网络连接或VPN是否已开启")
+                await browser_manager.close(keep_browser=True)
+                return
         iprint("[浏览器] 等待浏览器加载完成...")
         await asyncio.sleep(5)
         current_url = page.url  # 更新URL
@@ -2664,14 +2920,46 @@ async def main_cli():
     if (current_url and 'uuap' in current_url) or current_url in ('', 'about:blank'):
         need_login = True
 
-    # 5. 引导用户登录
+    # 检查页面是否显示网络错误（"无法访问此网站"等）
+    if not need_login and await _is_page_unreachable(page):
+        iprint("\n❌ 页面无法访问（可能是网络不通或VPN未连接）")
+        iprint("   请检查网络连接后重试")
+        await browser_manager.close(keep_browser=True)
+        return
+
+    # 5. 引导用户登录（自动检测登录状态）
     if need_login:
         iprint("\n" + "="*60)
         iprint("⚠️  请在浏览器中完成OKR系统登录")
-        iprint("   登录完成后请确保停留在目标页面再按Enter")
+        iprint("   登录完成后将自动继续...")
         iprint("="*60)
-        # 使用input的异步兼容写法（避免阻塞事件循环）
-        await asyncio.get_event_loop().run_in_executor(None, input, "\n登录完成后按 Enter...")
+        
+        # 自动等待登录完成（轮询检测）
+        login_timeout = 300  # 5分钟超时
+        login_check_interval = 2  # 每2秒检测一次
+        login_start = asyncio.get_event_loop().time()
+        
+        while True:
+            try:
+                current_url = page.url
+                if current_url and 'uuap' not in current_url and current_url not in ('', 'about:blank'):
+                    iprint("\n✓ 检测到登录成功，自动继续...")
+                    break
+                
+                elapsed = asyncio.get_event_loop().time() - login_start
+                if elapsed > login_timeout:
+                    iprint("\n✗ 登录超时，退出")
+                    await browser_manager.close(keep_browser=True)
+                    return
+                    
+                remaining = int(login_timeout - elapsed)
+                if int(elapsed) % 10 == 0:
+                    iprint(f"   等待登录中... ({remaining}秒后超时)")
+                    
+                await asyncio.sleep(login_check_interval)
+            except Exception as e:
+                iprint(f"   登录检测异常: {e}")
+                await asyncio.sleep(login_check_interval)
         
         # 仅当用户手动登录后，才重新导航（避免冗余跳转）
         iprint("\n[导航] 验证登录状态...")
@@ -2694,7 +2982,7 @@ async def main_cli():
     iprint(f"{'='*60}")
 
     for i, staff_id in enumerate(STAFF_IDS, 1):
-        iprint(f"fetch_single_staff_v10参数：{page},{staff_id},{targetweek}")
+        dprint(f"fetch_single_staff_v10参数：{page},{staff_id},{targetweek}")
         if staff_id == MY_ID:        # 如果是本人ID，抓取目标周上周的周报
             iprint(f"抓取本人 {staff_id} 目标周的上周周报")
             result = await fetch_single_staff_v10(
@@ -2788,7 +3076,10 @@ async def main_cli():
     iprint("  2. 关闭浏览器并退出 - 输入 'close' 后按Enter")
 
     try:
-        user_input = input("\n请选择 (默认: 保持运行): ").strip().lower()
+        try:
+            user_input = input("\n请选择 (默认: 保持运行): ").strip().lower()
+        except (EOFError, OSError, RuntimeError):
+            user_input = ""  # 无控制台时使用默认值
 
         if user_input == 'close':
             iprint("[系统] 正在关闭浏览器...")
@@ -2812,8 +3103,12 @@ if __name__ == '__main__':
     try:
         asyncio.run(main_cli())
     except Exception as e:
-        print(f"错误: {e}")
+        iprint(f"错误: {e}")
         traceback.print_exc()
     finally:
-        print("\n按回车键退出...")
-        input()  # 等待用户按回车
+        iprint("\n按回车键退出...")
+        try:
+            if sys.stdin and sys.stdin.isatty():
+                input()  # 等待用户按回车
+        except:
+            pass
