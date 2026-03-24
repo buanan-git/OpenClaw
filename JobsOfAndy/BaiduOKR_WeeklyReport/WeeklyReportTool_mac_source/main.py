@@ -286,11 +286,15 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
     """配置页面请求处理器"""
     start_triggered = False
     start_time = None
+    last_heartbeat = None  # 浏览器最后一次心跳时间
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        # 每次收到请求都更新心跳时间
+        ConfigHandler.last_heartbeat = time.time()
+
         if self.path == '/':
             self.send_response(200)
             self.send_header('Content-type', 'text/html; charset=utf-8')
@@ -340,7 +344,13 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"success":true}')
 
+        else:
+            # 未知路径（如 /favicon.ico），返回404避免显示Method Not Allowed
+            self.send_response(404)
+            self.end_headers()
+
     def do_POST(self):
+        ConfigHandler.last_heartbeat = time.time()
         if self.path == '/api/save':
             content_length = int(self.headers.get('Content-Length', 0))
             body = self.rfile.read(content_length)
@@ -636,7 +646,7 @@ function load(){
     if(callType==='api'){
       document.getElementById('default_platform').value=platform;
     }
-    document.getElementById('api_key').value=c.llm_chat?.api_key||platformConfig.api_config?.api_key||'';
+    document.getElementById('api_key').value=platformConfig.api_config?.api_key||c.llm_chat?.api_key||'';
   });
 }
 
@@ -669,8 +679,9 @@ function save(){
     body:JSON.stringify((() => {
       const callType=document.getElementById('call_type').value;
       const platform=callType==='web'?'DS':(document.getElementById('default_platform')?.value||'BO');
+      const apiKey=callType==='api'?document.getElementById('api_key').value.trim():'';
       const platformUpdate={};
-      platformUpdate[platform]={type:callType};
+      platformUpdate[platform]={type:callType,api_config:{api_key:apiKey}};
       return {
         version:'1.2.0',
         user:{my_id:myId,staff_ids:staffIds},
@@ -679,7 +690,7 @@ function save(){
           default_platform:platform
         },
         llm_platforms:platformUpdate,
-        llm_chat:{api_key:callType==='api'?document.getElementById('api_key').value.trim():''},
+        llm_chat:{api_key:apiKey},
         logging:{debug:false}
       };
     })())
@@ -772,6 +783,8 @@ function escapeHtml(text){
 
 window.onload=function(){
   load();
+  // 心跳：每15秒ping一次服务器，让服务器知道浏览器还活着
+  setInterval(()=>{fetch('/api/progress').catch(()=>{})},15000);
   // 检查是否正在执行中（支持页面刷新后恢复进度显示）
   fetch('/api/progress').then(r=>r.json()).then(data=>{
     if(data.status === 'running' || data.status === 'completed' || data.status === 'error'){
@@ -800,8 +813,47 @@ window.onload=function(){
 def run_config_server():
     """运行配置Web服务器，用户点击启动后转为后台线程继续服务进度轮询"""
     import socket
+    import atexit
+    import signal
 
-    def find_free_port(start_port=8080, max_attempts=10):
+    PID_FILE = os.path.join(BASE_DIR, '.server.pid')
+
+    def _cleanup_stale_process():
+        """启动时清理上一次残留的进程"""
+        if not os.path.exists(PID_FILE):
+            return
+        try:
+            with open(PID_FILE, 'r') as f:
+                old_pid = int(f.read().strip())
+            if platform.system() == "Windows":
+                result = subprocess.run(
+                    f'tasklist /FI "PID eq {old_pid}" /NH',
+                    shell=True, capture_output=True, text=True, timeout=5
+                )
+                if str(old_pid) in result.stdout:
+                    subprocess.run(f'taskkill /PID {old_pid} /F', shell=True, timeout=5)
+            else:
+                try:
+                    os.kill(old_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        except (ValueError, FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+        try:
+            os.remove(PID_FILE)
+        except:
+            pass
+
+    def _register_pid():
+        """写入当前PID，注册退出清理"""
+        try:
+            with open(PID_FILE, 'w') as f:
+                f.write(str(os.getpid()))
+            atexit.register(lambda: os.remove(PID_FILE) if os.path.exists(PID_FILE) else None)
+        except:
+            pass
+
+    def find_free_port(start_port=8080, max_attempts=50):
         for port in range(start_port, start_port + max_attempts):
             try:
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -809,19 +861,41 @@ def run_config_server():
                     return port
             except OSError:
                 continue
-        return start_port + max_attempts
+        # 所有端口都失败，让OS自动分配
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(('', 0))
+            return s.getsockname()[1]
+
+    _cleanup_stale_process()
+    _register_pid()
 
     port = find_free_port()
-    socketserver.TCPServer.allow_reuse_address = True
+    socketserver.TCPServer.allow_reuse_address = False
     server = socketserver.TCPServer(("", port), ConfigHandler)
     print(f"  配置文件: http://localhost:{port}")
+
+    # 先在后台线程处理请求，确保服务器就绪后再打开浏览器
+    HEARTBEAT_TIMEOUT = 60  # 浏览器无心跳超时（秒）
+
+    def serve_until_start():
+        server.timeout = 5  # handle_request 每5秒超时一次，以便检查心跳
+        while not ConfigHandler.start_triggered:
+            server.handle_request()
+            # 检查浏览器心跳：如果已收到过请求但超过HEARTBEAT_TIMEOUT秒没有新请求，说明浏览器已关闭
+            if ConfigHandler.last_heartbeat and (time.time() - ConfigHandler.last_heartbeat > HEARTBEAT_TIMEOUT):
+                print(f"  浏览器已关闭（{HEARTBEAT_TIMEOUT}秒无响应），程序退出")
+                os._exit(0)
+
+    srv_thread = threading.Thread(target=serve_until_start, daemon=True)
+    srv_thread.start()
+
     print(f"  正在打开浏览器...")
     open_browser(f"http://localhost:{port}")
+    ConfigHandler.last_heartbeat = time.time()  # 打开浏览器时初始化心跳
     print(f"  等待用户操作...")
 
     # 等待用户点击启动
-    while not ConfigHandler.start_triggered:
-        server.handle_request()
+    srv_thread.join()
 
     # 用户已点击启动，将服务器转为后台线程继续运行（支持进度轮询）
     def serve_background():
@@ -955,13 +1029,14 @@ def main():
     print("  执行完成")
     print("=" * 60)
 
-    # 保持运行以便查看进度
-    # 保持运行以便查看进度（GUI模式下跳过）
-    try:
-        if sys.stdin and sys.stdin.isatty():
-            input("按回车键退出...")
-    except:
-        pass
+    # 执行完成后等待一段时间让用户查看进度页面，然后自动退出
+    # 心跳检测：浏览器关闭后60秒自动退出
+    print("  关闭浏览器页面后程序将自动退出...")
+    while True:
+        if ConfigHandler.last_heartbeat and (time.time() - ConfigHandler.last_heartbeat > 60):
+            print("  浏览器已关闭，程序退出")
+            break
+        time.sleep(5)
 
 
 if __name__ == "__main__":

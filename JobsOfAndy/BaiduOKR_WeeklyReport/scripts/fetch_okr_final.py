@@ -171,13 +171,17 @@ except ImportError as e:
                     creationflags=subprocess.CREATE_NO_WINDOW if platform.system()=="Windows" else 0
                 )
                 self.browser_pid = self.browser_process.pid
-                await asyncio.sleep(2)  # 减少等待时间
+                await asyncio.sleep(3)  # 初始等待3秒，给Chrome充分启动时间
                 self.playwright = await async_playwright().start()
-                for i in range(3):  # 减少重试次数
+                for i in range(5):  # 5次重试
                     try:
                         self.browser = await self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{self.cdp_port}")
+                        iprint(f"[浏览器] 第{i+1}次连接成功")
                         break
-                    except: await asyncio.sleep(2) if i < 4 else None
+                    except:
+                        wait_time = 2 + i  # 递增等待: 2s, 3s, 4s, 5s, 6s
+                        if i < 4:
+                            await asyncio.sleep(wait_time)
                 if not self.browser:
                     raise Exception("无法连接到浏览器")
                 self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()

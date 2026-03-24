@@ -4701,9 +4701,14 @@ async def llmchat_resp(attachment_file=None, platform="DS", prompt_file=None, pr
             import glob
             txt_files = glob.glob(os.path.join(LLMRSP_DIR, "*.txt"))
             if txt_files:
-                txt_files.sort(key=lambda x: os.path.getmtime(x), reverse=True)
-                result_file = txt_files[0]
-                iprint(f"[结果] 使用最新生成的txt文件: {result_file}")
+                # 只使用本次调用期间生成的文件，防止误用旧缓存数据
+                recent_files = [f for f in txt_files if os.path.getmtime(f) > start_time]
+                if recent_files:
+                    recent_files.sort(key=lambda x: os.path.getmtime(x), reverse=True)
+                    result_file = recent_files[0]
+                    iprint(f"[结果] 使用本次调用期间生成的文件: {result_file}")
+                else:
+                    iprint(f"[警告] llmRsp目录中无本次调用产生的新文件，不使用历史缓存")
         
         if result_file and os.path.exists(result_file):
             with open(result_file, 'r', encoding='utf-8') as f:

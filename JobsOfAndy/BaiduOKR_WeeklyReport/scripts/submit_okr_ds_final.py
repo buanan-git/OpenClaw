@@ -2234,6 +2234,56 @@ async def fill_okr_section(page, part2_data, base_employee_name=None):
         traceback.print_exc()
         return False
 
+# ==================== 辅助函数：在OKR表格下方创建新section ====================
+
+async def _create_section_below_okr(page, section_name):
+    """滚动到编辑器底部（跳出OKR表格），动态创建section标题并定位光标到内容输入位置"""
+    dprint(f"\n  [创建] 在OKR表格下方创建 '{section_name}' ...")
+
+    # 滚动到编辑器最底部，确保跳出OKR表格区域
+    await page.evaluate("""() => {
+        const editor = document.querySelector('[data-slate-editor="true"]');
+        if (editor) {
+            editor.scrollTop = editor.scrollHeight;
+        }
+        window.scrollTo(0, document.body.scrollHeight - 500);
+    }""")
+    await asyncio.sleep(1)
+
+    # 激活编辑器末尾光标
+    await page.evaluate("""() => {
+        const editor = document.querySelector('[data-slate-editor="true"]');
+        if (editor) {
+            editor.focus();
+            editor.click();
+
+            const range = document.createRange();
+            const selection = window.getSelection();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+        }
+    }""")
+    await asyncio.sleep(0.2)
+
+    # 创建新段落和标题
+    dprint("    创建新段落...")
+    for i in range(3):
+        await page.keyboard.press('Enter')
+        await asyncio.sleep(0.2)
+
+    dprint(f"    输入标题: {section_name}")
+    await page.keyboard.type(section_name, delay=30)
+    await page.keyboard.press('Enter')
+    await asyncio.sleep(0.2)
+    await page.keyboard.press('Enter')
+    await asyncio.sleep(0.2)
+
+    dprint("    光标已在标题下方")
+    await asyncio.sleep(0.2)
+
+
 # ==================== 第三部分填写函数 ====================
 
 async def fill_part3_metrics(page, part3_data):
@@ -2490,20 +2540,14 @@ async def fill_part3_metrics(page, part3_data):
                             }}
                         }}
                         
-                        // 方法2: 查找所有可编辑区域，取最后一个（通常是第三部分）
-                        const allEditable = document.querySelectorAll('[contenteditable="true"], .mp-paragraph-wrapper');
-                        if (allEditable.length > 0) {{
-                            console.log('使用最后一个可编辑区域');
-                            return allEditable[allEditable.length - 1];
-                        }}
-                        
-                        // 方法3: 主编辑器
-                        const editor = document.querySelector('[data-slate-editor="true"]');
-                        return editor;
+                        // 方法2: 标题存在但下方无可编辑区域 → 需要在OKR表格外动态创建
+                        // 不再盲目选择最后一个可编辑元素（那通常是OKR KR输入框）
+                        console.log('标题存在但下方无可编辑区域，需要动态创建');
+                        return null;
                     }};
-                    
+
                     const target = findTargetEditor();
-                    if (!target) return false;
+                    if (!target) return 'create';
                     
                     // 强制聚焦
                     target.focus();
@@ -2556,11 +2600,16 @@ async def fill_part3_metrics(page, part3_data):
                 # 记录聚焦后状态
                 await debug_editor_state("(JS聚焦后)")
                 
-                if not focus_success:
-                    print("      [❌] JavaScript聚焦失败，跳过此部分")
-                    continue
-                
-                dprint("      [✓] 成功激活")
+                if focus_success == 'create':
+                    # 标题存在但下方无可编辑区域，滚动到OKR表格下方动态创建
+                    print(f"      [信息] '{section_name}' 标题存在但下方无输入区域，使用动态创建模式")
+                    await _create_section_below_okr(page, section_name)
+                elif not focus_success:
+                    # JS聚焦完全失败，也尝试动态创建
+                    print(f"      [信息] JavaScript聚焦失败，尝试动态创建模式")
+                    await _create_section_below_okr(page, section_name)
+                else:
+                    dprint("      [✓] 成功激活")
                 
                 # 可选：输入测试字符验证（仅在DEBUG模式下）
                 if DEBUG:
@@ -2588,49 +2637,7 @@ async def fill_part3_metrics(page, part3_data):
             else:
                 # 页面没有该标题，需要动态创建
                 dprint(f"\n  [创建] 页面缺少 '{section_name}' 标题，准备动态创建...")
-                
-                # 找到最后一个标题
-                await page.evaluate("""() => {
-                    const headings = document.querySelectorAll('h1, h2, h3, .mp-heading');
-                    const lastHeading = headings[headings.length - 1];
-                    if (lastHeading) {
-                        lastHeading.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }
-                }""")
-                await asyncio.sleep(1)
-                
-                # 激活编辑器
-                await page.evaluate("""() => {
-                    const editor = document.querySelector('[data-slate-editor="true"]');
-                    if (editor) {
-                        editor.focus();
-                        editor.click();
-                        
-                        const range = document.createRange();
-                        const selection = window.getSelection();
-                        range.selectNodeContents(editor);
-                        range.collapse(false);
-                        selection.removeAllRanges();
-                        selection.addRange(range);
-                    }
-                }""")
-                await asyncio.sleep(0.2)  # 优化：0.3秒 → 0.2秒  # 优化：0.5秒 → 0.3秒
-                
-                # 创建新段落和标题
-                dprint("    创建新段落...")
-                for i in range(3):
-                    await page.keyboard.press('Enter')
-                    await asyncio.sleep(0.2)
-                
-                dprint(f"    输入标题: {section_name}")
-                await page.keyboard.type(section_name, delay=30)
-                await page.keyboard.press('Enter')
-                await asyncio.sleep(0.2)  # 优化：0.3秒 → 0.2秒
-                await page.keyboard.press('Enter')
-                await asyncio.sleep(0.2)  # 优化：0.3秒 → 0.2秒
-                
-                dprint("    光标已在标题下方")
-                await asyncio.sleep(0.2)  # 优化：0.3秒 → 0.2秒  # 优化：0.5秒 → 0.3秒
+                await _create_section_below_okr(page, section_name)
             
             # ==================== 插入空行 ====================
             dprint("\n    [插入空行] 准备输入位置...")
