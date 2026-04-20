@@ -32,16 +32,25 @@ import random  # 新增：用于随机端口
 from pathlib import Path
 from datetime import datetime, timedelta
 from playwright.async_api import async_playwright
-from config_loader import ConfigLoader
-# ==================== 新增：导入浏览器自动化模块 ====================
-# 添加共享库路径
-_libs_path = Path(__file__).parent.parent.parent / "libs"
-if _libs_path.exists():
-    sys.path.insert(0, str(_libs_path))
-# 打包环境：browser_automation.pyc 与本脚本同目录
+# ==================== 添加共享模块路径 ====================
+_libs_tokenless = Path(__file__).parent.parent.parent / "libs" / "tokenless"
 _script_dir = str(Path(__file__).parent)
+if _libs_tokenless.exists():
+    sys.path.insert(0, str(_libs_tokenless))
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
+from config_loader import ConfigLoader
+# ==================== 新增：导入浏览器自动化模块 ====================
+# 添加共享库路径（优先 libs/browser/，兼容旧 libs/ 根目录）
+_libs_browser = Path(__file__).parent.parent.parent / "libs" / "browser"
+_libs_path = Path(__file__).parent.parent.parent / "libs"
+if _libs_browser.exists():
+    if str(_libs_browser) not in sys.path:
+        sys.path.insert(0, str(_libs_browser))
+elif _libs_path.exists():
+    if str(_libs_path) not in sys.path:
+        sys.path.insert(0, str(_libs_path))
+
 
 try:
     from browser_automation import (
@@ -155,21 +164,84 @@ except ImportError as e:
             if not CHROME_PATH: return False
             await self._cleanup_playwright()
             self.cdp_port = self._get_available_port()
-            cmd = [CHROME_PATH, f"--remote-debugging-port={self.cdp_port}", f"--user-data-dir={os.path.abspath(BROWSER_DEBUG_DIR)}", "--no-first-run", "--no-default-browser-check",
-                   "--disable-extensions", "--disable-background-networking", "--disable-default-apps", "--disable-sync", "--disable-translate",
-                   "--metrics-recording-only", "--mute-audio", "--no-sandbox",
-                   "--disable-gpu", "--disable-software-rasterizer", "--disable-dev-shm-usage",
-                   "--disable-blink-features=AutomationControlled"]
-            if self.headless: cmd.extend(["--headless=new"])
-            if url: cmd.append(url)
+
+            # 获取用户数据目录
+            user_data_dir = os.path.abspath(BROWSER_DEBUG_DIR)
+
+            # 基础启动参数
+            base_args = [
+                f"--remote-debugging-port={self.cdp_port}",
+                f"--user-data-dir={user_data_dir}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-default-apps",
+                "--disable-sync",
+                "--disable-translate",
+                "--metrics-recording-only",
+                "--mute-audio",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-software-rasterizer",
+                "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled"
+            ]
+
+            if self.headless:
+                base_args.append("--headless=new")
+
             try:
-                self.browser_process = subprocess.Popen(
-                    cmd,
-                    shell=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW if platform.system()=="Windows" else 0
-                )
+                if platform.system() == "Windows":
+                    # Windows: 直接启动
+                    cmd = [CHROME_PATH] + base_args
+                    if url: cmd.append(url)
+                    self.browser_process = subprocess.Popen(
+                        cmd,
+                        shell=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
+                elif platform.system() == "Darwin":
+                    # macOS: 必须通过 open 命令启动浏览器
+                    # 直接 subprocess.Popen(chrome_path) 会继承 PyInstaller GUI 应用的沙盒限制，
+                    # 导致 Chrome 无法读取系统偏好设置而崩溃 (Aw, Snap!)
+                    iprint("[浏览器] macOS 模式：使用 open 命令启动（绕过沙盒限制）")
+
+                    # 从 CHROME_PATH 提取 .app 名称
+                    app_name = "Google Chrome"
+                    if ".app/" in CHROME_PATH:
+                        app_path = CHROME_PATH.split(".app/")[0] + ".app"
+                        app_name = os.path.basename(app_path).replace(".app", "")
+
+                    # Mac 特定参数
+                    mac_args = base_args + [
+                        "--disable-setuid-sandbox",
+                        "--disable-gpu-compositing",
+                    ]
+
+                    open_cmd = ["open", "-n", "-a", app_name, "--args"] + mac_args
+                    if url: open_cmd.append(url)
+
+                    iprint(f"[浏览器] 执行命令: open -a {app_name} --args ...")
+                    self.browser_process = subprocess.Popen(
+                        open_cmd,
+                        shell=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                else:
+                    # Linux
+                    cmd = [CHROME_PATH] + base_args + ["--disable-setuid-sandbox"]
+                    if url: cmd.append(url)
+                    self.browser_process = subprocess.Popen(
+                        cmd,
+                        shell=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+
                 self.browser_pid = self.browser_process.pid
                 await asyncio.sleep(3)  # 初始等待3秒，给Chrome充分启动时间
                 self.playwright = await async_playwright().start()
@@ -188,7 +260,8 @@ except ImportError as e:
                 self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
                 self.save_state()
                 return True
-            except:
+            except Exception as e:
+                iprint(f"[浏览器] 启动失败: {e}")
                 await self._cleanup_playwright()
                 if self.browser_process:
                     try:
@@ -1820,7 +1893,10 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
         try:
             # 使用 page 对象直接截图
             if page:
-                screenshot_dir = Path(__file__).parent / "debug_screenshots"
+                if getattr(sys, 'frozen', False):
+                    screenshot_dir = Path(sys.executable).parent / "debug_screenshots"
+                else:
+                    screenshot_dir = Path(__file__).parent / "debug_screenshots"
                 screenshot_dir.mkdir(exist_ok=True)
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 screenshot_file = screenshot_dir / f"error_{staff_id}_{timestamp}.png"

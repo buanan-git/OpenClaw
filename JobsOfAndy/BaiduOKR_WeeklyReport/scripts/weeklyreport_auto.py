@@ -40,16 +40,21 @@ if sys.platform == 'win32':
                 pass
 
 # ==================== 模块导入策略 ====================
-# 1. config_loader 从当前项目目录加载（读取项目特定配置）
-# 2. llmchat_final, llmapi_v10 从 TokenLess/scripts 加载（共享模块）
+# 1. config_loader 从 libs/tokenless/ 加载（通用共享模块）
+# 2. llmchat_final, llmapi_v10 从 libs/tokenless/ 加载（共享模块）
 scripts_dir = Path(__file__).parent.absolute()
-tokenless_scripts_dir = Path(__file__).parent.parent.parent / "TokenLess" / "scripts"
+_libs_tokenless = Path(__file__).parent.parent.parent / "libs" / "tokenless"
+_tokenless_scripts = Path(__file__).parent.parent.parent / "TokenLess" / "scripts"
+shared_module_dir = _libs_tokenless if _libs_tokenless.exists() else _tokenless_scripts
 
-# 当前目录优先（用于 config_loader）
+# 当前目录优先（用于项目专属脚本）
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
+# 共享模块路径（config_loader, llmapi, llmchat）
+if str(shared_module_dir) not in sys.path:
+    sys.path.insert(0, str(shared_module_dir))
 
-# ==================== 导入配置加载器（从当前项目）====================
+# ==================== 导入配置加载器（从共享模块）====================
 from config_loader import ConfigLoader
 
 # 加载配置（从当前项目的 config 目录）
@@ -125,12 +130,9 @@ PROMPT_FILE = config.optimize_prompt
 # API 模式使用专用 prompt（强制 JSON 输出）
 PROMPT_FILE_API = Path(PROMPT_FILE).parent / "WeeklyReportOptimizePrompt_API.md"
 
-# ==================== 添加共享模块路径 ====================
-# TokenLess/scripts 用于 llmchat_final, llmapi_v10
-if str(tokenless_scripts_dir) not in sys.path:
-    sys.path.insert(0, str(tokenless_scripts_dir))
-    if DEBUG:
-        print(f"[weeklyreport] 添加共享模块路径: {tokenless_scripts_dir}")
+# ==================== 共享模块路径已在初始化时添加 ====================
+if DEBUG:
+    print(f"[weeklyreport] 共享模块路径: {shared_module_dir}")
 
 # ==================== 动态导入模块（带错误处理）====================
 imported_modules = {}
@@ -187,7 +189,10 @@ async def submit_okr_report_fallback(data):
     # 保存到文件
     try:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_dir = Path(__file__).parent / "submitted_reports"
+        if getattr(sys, 'frozen', False):
+            output_dir = Path(sys.executable).parent / "submitted_reports"
+        else:
+            output_dir = Path(__file__).parent / "submitted_reports"
         output_dir.mkdir(exist_ok=True)
         output_file = output_dir / f"submitted_report_{timestamp}.json"
 

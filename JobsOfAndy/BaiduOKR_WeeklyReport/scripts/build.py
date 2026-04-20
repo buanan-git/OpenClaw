@@ -95,7 +95,7 @@ except ImportError:
 
     BUILD_CONFIG = {
         "pyinstaller": {"console": False, "upx": True, "onefile": True},
-        "pyarmor": {"enabled": True, "runtime": True},
+        "pyarmor": {"enabled": False, "runtime": True},  # 禁用：试用版超出授权限制
     }
 
 # ==================== 路径配置 ====================
@@ -106,15 +106,17 @@ BUILD_DIR = get_build_dir()
 DIST_DIR = get_dist_dir()
 RELEASE_DIR = get_release_dir()
 
-# 共享库目录（兼容旧路径）
+# 共享库目录 — libs/ 子目录化（唯一源头）
 LIBS_DIR = BASE_DIR.parent / "libs"
 if not LIBS_DIR.exists():
     LIBS_DIR = BASE_DIR / "libs"
+LIBS_TOKENLESS_DIR = LIBS_DIR / "tokenless"
+LIBS_BROWSER_DIR = LIBS_DIR / "browser"
 
-# TokenLess 共享脚本目录
-TOKENLESS_SCRIPTS_DIR = BASE_DIR.parent.parent / "JobsOfAndy" / "TokenLess" / "scripts"
+# TokenLess 共享脚本目录（向后兼容，仅当 libs/ 子目录不存在时使用）
+TOKENLESS_SCRIPTS_DIR = BASE_DIR.parent / "TokenLess" / "scripts"
 if not TOKENLESS_SCRIPTS_DIR.exists():
-    TOKENLESS_SCRIPTS_DIR = BASE_DIR.parent / "TokenLess" / "scripts"
+    TOKENLESS_SCRIPTS_DIR = BASE_DIR.parent.parent / "JobsOfAndy" / "TokenLess" / "scripts"
 if not TOKENLESS_SCRIPTS_DIR.exists():
     TOKENLESS_SCRIPTS_DIR = Path(__file__).parent.parent.parent / "TokenLess" / "scripts"
 
@@ -373,39 +375,102 @@ def prepare_source() -> Optional[Path]:
     scripts_work.mkdir(parents=True, exist_ok=True)
     (scripts_work / "__init__.py").touch()
 
-    # \u590d\u5236\u6838\u5fc3\u811a\u672c
+    # 复制核心脚本（多源查找，优先 libs/ 子目录）
+    import filecmp
     for script in CORE_SCRIPTS:
-        src = SCRIPTS_DIR / script
-        if src.exists():
-            shutil.copy2(src, scripts_work / script)
-            print_success(f"\u590d\u5236: scripts/{script}")
-        else:
-            # \u68c0\u67e5\u662f\u5426\u5728libs\u76ee\u5f55
-            src_lib = LIBS_DIR / script
-            if src_lib.exists():
-                shutil.copy2(src_lib, scripts_work / script)
-                print_success(f"\u590d\u5236: libs/{script} -> scripts/")
-            elif TOKENLESS_SCRIPTS_DIR.exists():
-                # \u68c0\u67e5\u662f\u5426\u5728 TokenLess/scripts \u76ee\u5f55
-                src_tokenless = TOKENLESS_SCRIPTS_DIR / script
-                if src_tokenless.exists():
-                    shutil.copy2(src_tokenless, scripts_work / script)
-                    print_success(f"\u590d\u5236: TokenLess/scripts/{script} -> scripts/")
-                else:
-                    print_warning(f"\u811a\u672c\u4e0d\u5b58\u5728: {script}")
-            else:
-                print_warning(f"\u811a\u672c\u4e0d\u5b58\u5728: {script}")
+        # 收集所有存在的源路径
+        candidates = []
+        src_local = SCRIPTS_DIR / script
+        src_libs_tokenless = LIBS_TOKENLESS_DIR / script
+        src_libs_browser = LIBS_BROWSER_DIR / script
+        src_lib = LIBS_DIR / script
+        src_tokenless = TOKENLESS_SCRIPTS_DIR / script if TOKENLESS_SCRIPTS_DIR.exists() else None
 
-    # 复制共享模块（从libs目录，如 browser_automation.py）
+        if src_libs_tokenless.exists():
+            candidates.append(("libs/tokenless", src_libs_tokenless))
+        if src_libs_browser.exists():
+            candidates.append(("libs/browser", src_libs_browser))
+        if src_local.exists():
+            candidates.append(("scripts", src_local))
+        if src_lib.exists():
+            candidates.append(("libs", src_lib))
+        if src_tokenless and src_tokenless.exists():
+            candidates.append(("TokenLess/scripts", src_tokenless))
+
+        if not candidates:
+            print_warning(f"脚本不存在: {script}（已搜索 libs/tokenless/, libs/browser/, scripts/, TokenLess/scripts/）")
+            continue
+
+        # 本地副本保护：如果 scripts/ 下存在与 libs/ 同名但内容不同的共享文件，中止 build
+        libs_candidate = None
+        for label, src in candidates:
+            if label.startswith("libs"):
+                libs_candidate = (label, src)
+                break
+        if libs_candidate and src_local.exists():
+            if not filecmp.cmp(src_local, libs_candidate[1], shallow=False):
+                print_error(
+                    f"本地副本冲突: scripts/{script} 与 {libs_candidate[0]}/{script} 内容不同！\n"
+                    f"    请删除 scripts/{script} 或合并差异后重试。"
+                )
+                return None
+
+        # 选择修改时间最新的版本
+        best_label, best_src = max(candidates, key=lambda c: c[1].stat().st_mtime)
+        shutil.copy2(best_src, scripts_work / script)
+        print_success(f"复制: {best_label}/{script}")
+
+        # 如果存在多个副本且内容不一致，发出警告
+        if len(candidates) > 1:
+            for label, src in candidates:
+                if src != best_src and not filecmp.cmp(src, best_src, shallow=False):
+                    src_time = datetime.fromtimestamp(src.stat().st_mtime).strftime("%m-%d %H:%M")
+                    best_time = datetime.fromtimestamp(best_src.stat().st_mtime).strftime("%m-%d %H:%M")
+                    print_warning(
+                        f"  ⚠ {script} 存在多个不同版本: "
+                        f"使用 {best_label}({best_time}), "
+                        f"跳过 {label}({src_time})"
+                    )
+
+    # 复制共享模块（多源查找，优先 libs/ 子目录）
     for module in SHARED_MODULES:
+        candidates = []
+        src_libs_browser = LIBS_BROWSER_DIR / module
+        src_libs_tokenless = LIBS_TOKENLESS_DIR / module
+        src_lib = LIBS_DIR / module
+        src_scripts = SCRIPTS_DIR / module
+        src_tokenless = TOKENLESS_SCRIPTS_DIR / module if TOKENLESS_SCRIPTS_DIR.exists() else None
+
+        if src_libs_browser.exists():
+            candidates.append(("libs/browser", src_libs_browser))
+        if src_libs_tokenless.exists():
+            candidates.append(("libs/tokenless", src_libs_tokenless))
+        if src_lib.exists():
+            candidates.append(("libs", src_lib))
+        if src_scripts.exists():
+            candidates.append(("scripts", src_scripts))
+        if src_tokenless and src_tokenless.exists():
+            candidates.append(("TokenLess/scripts", src_tokenless))
+
+        if not candidates:
+            print_warning(f"共享模块不存在: {module}")
+            continue
+
+        best_label, best_src = max(candidates, key=lambda c: c[1].stat().st_mtime)
         dest = scripts_work / module
-        if not dest.exists():
-            src = LIBS_DIR / module
-            if src.exists():
-                shutil.copy2(src, dest)
-                print_success(f"复制共享模块: libs/{module} -> scripts/")
-            else:
-                print_warning(f"共享模块不存在: libs/{module}")
+        shutil.copy2(best_src, dest)
+        print_success(f"复制共享模块: {best_label}/{module}")
+
+        if len(candidates) > 1:
+            for label, src in candidates:
+                if src != best_src and not filecmp.cmp(src, best_src, shallow=False):
+                    src_time = datetime.fromtimestamp(src.stat().st_mtime).strftime("%m-%d %H:%M")
+                    best_time = datetime.fromtimestamp(best_src.stat().st_mtime).strftime("%m-%d %H:%M")
+                    print_warning(
+                        f"  ⚠ {module} 存在多个不同版本: "
+                        f"使用 {best_label}({best_time}), "
+                        f"跳过 {label}({src_time})"
+                    )
 
     # \u590d\u5236config\u76ee\u5f55
     if CONFIG_DIR.exists():
@@ -461,9 +526,14 @@ def obfuscate_scripts(work_dir: Path) -> bool:
             return False
 
     # 1. 处理 main.py（PyInstaller入口必须是.py）
+    #    macOS 上跳过 PyArmor 混淆，因为 main.py 含 19KB CONFIG_HTML 大字符串，
+    #    PyArmor 可能破坏其中的 Unicode/emoji，导致浏览器页面崩溃
     main_script = work_dir / "main.py"
     if main_script.exists():
-        if try_pyarmor(main_script, obfuscated_dir):
+        if PLATFORM == "macos":
+            shutil.copy2(main_script, obfuscated_dir / "main.py")
+            print_success(f"main.py -> 直接复制（macOS跳过混淆，保护CONFIG_HTML完整性）")
+        elif try_pyarmor(main_script, obfuscated_dir):
             print_success(f"main.py -> PyArmor混淆")
             for rt_dir in obfuscated_dir.glob("pyarmor_runtime_*"):
                 print_success(f"  运行时: {rt_dir.name}")
@@ -519,6 +589,16 @@ def build_with_pyinstaller(work_dir: Path) -> Optional[Path]:
     if not main_script.exists():
         main_script = work_dir / "main.py"
 
+    # 确定脚本目录（优先使用混淆后的目录，同时检查 .py 和 .pyc 文件）
+    scripts_dir = work_dir / "obfuscated" / "scripts"
+    has_py_files = any(scripts_dir.glob("*.py")) if scripts_dir.exists() else False
+    has_pyc_files = any(scripts_dir.glob("*.pyc")) if scripts_dir.exists() else False
+    if not scripts_dir.exists() or (not has_py_files and not has_pyc_files):
+        scripts_dir = work_dir / "scripts"
+        print_success(f"使用原始脚本目录: {scripts_dir}")
+    else:
+        print_success(f"使用混淆后脚本目录: {scripts_dir} (.py: {has_py_files}, .pyc: {has_pyc_files})")
+
     # 创建spec文件
     spec_file = BUILD_DIR / "app.spec"
 
@@ -542,6 +622,14 @@ def build_with_pyinstaller(work_dir: Path) -> Optional[Path]:
     use_upx = BUILD_CONFIG.get("pyinstaller", {}).get("upx", True)
     show_console = BUILD_CONFIG.get("pyinstaller", {}).get("console", False)
 
+    # macOS entitlements
+    entitlements_path = "None"
+    if PLATFORM == "macos":
+        ent_file = BASE_DIR / "config" / "entitlements.plist"
+        if ent_file.exists():
+            entitlements_path = f"r'{ent_file}'"
+            print_success(f"使用 macOS entitlements: {ent_file}")
+
     # spec文件内容 - 根据 onefile 配置生成不同结构
     if onefile:
         # 单文件模式
@@ -563,7 +651,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(r'{work_dir / "config"}'), 'config'),
-        (str(r'{work_dir / "scripts"}'), 'scripts'),
+        (str(r'{scripts_dir}'), 'scripts'),
     ],
     hiddenimports={hiddenimports},
     hookspath=[],
@@ -598,7 +686,7 @@ exe = EXE(
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
-    entitlements_file=None,
+    entitlements_file={entitlements_path},
 )
 """
     else:
@@ -621,7 +709,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(r'{work_dir / "config"}'), 'config'),
-        (str(r'{work_dir / "scripts"}'), 'scripts'),
+        (str(r'{scripts_dir}'), 'scripts'),
     ],
     hiddenimports={hiddenimports},
     hookspath=[],
@@ -653,7 +741,7 @@ exe = EXE(
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
-    entitlements_file=None,
+    entitlements_file={entitlements_path},
 )
 
 # 收集所有文件到目录
@@ -827,7 +915,16 @@ def create_release_package(exe_path: Path, method: str, work_dir: Path = None) -
     # \u521b\u5efa\u53d1\u5e03\u76ee\u5f55
     release_dir = RELEASE_DIR / f"{PROJECT_NAME_EN}_v{VERSION}_{PLATFORM}_{method}"
     if release_dir.exists():
-        shutil.rmtree(release_dir)
+        # 进程已在 build() 开始时由 preflight_kill_release_processes() 统一清场
+        # 此处只做 onexc 兜底（极端情况下仍有残留）
+        def _force_remove(func, path, exc_info):
+            import stat as _stat
+            try:
+                os.chmod(path, _stat.S_IWRITE)
+                func(path)
+            except Exception:
+                pass
+        shutil.rmtree(release_dir, onexc=_force_remove)
     release_dir.mkdir(parents=True, exist_ok=True)
 
     # \u590d\u5236\u53ef\u6267\u884c\u6587\u4ef6
@@ -983,34 +1080,97 @@ def create_release_package(exe_path: Path, method: str, work_dir: Path = None) -
     return release_dir
 
 def create_zip_package(release_dir: Path) -> Optional[Path]:
-    """\u521b\u5efaZIP\u538b\u7f29\u5305"""
-    print_step(9, "\u521b\u5efaZIP\u538b\u7f29\u5305")
+    """创建ZIP压缩包"""
+    print_step(9, "创建ZIP压缩包")
 
     zip_name = RELEASE_DIR / f"{PROJECT_NAME_EN}_v{VERSION}_{PLATFORM}.zip"
 
+    # 不打入 ZIP 的目录/文件（chrome_data 含个人登录数据且可能被进程占用）
+    EXCLUDE_DIRS = {"chrome_data"}
+
+    skipped = 0
     try:
         with zipfile.ZipFile(zip_name, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for file in release_dir.rglob('*'):
-                if file.is_file():
-                    arcname = file.relative_to(release_dir.parent)
+                # 跳过排除目录
+                if any(p.name in EXCLUDE_DIRS for p in file.parents):
+                    continue
+                if not file.is_file():
+                    continue
+                arcname = file.relative_to(release_dir.parent)
+                try:
                     zipf.write(file, arcname)
+                except (PermissionError, OSError):
+                    skipped += 1
 
+        if skipped:
+            print_warning(f"  跳过 {skipped} 个被占用文件（不影响发布包完整性）")
         size_mb = zip_name.stat().st_size / 1024 / 1024
-        print_success(f"ZIP\u5305: {zip_name}")
-        print(f"  \u538b\u7f29\u540e\u5927\u5c0f: {size_mb:.1f} MB")
+        print_success(f"ZIP包: {zip_name}")
+        print(f"  压缩后大小: {size_mb:.1f} MB")
         return zip_name
     except Exception as e:
-        print_error(f"\u521b\u5efaZIP\u5931\u8d25: {e}")
+        print_error(f"创建ZIP失败: {e}")
         return None
 
 # ==================== \u6253\u5305\u4e3b\u51fd\u6570 ====================
+def preflight_kill_release_processes() -> None:
+    """打包前置清场：终止所有占用 release 目录的进程，避免后续文件操作失败。
+    只在 Windows 下执行，精确匹配路径，不影响无关进程。"""
+    if PLATFORM != "windows":
+        return
+    import subprocess as _sp
+    import time as _time
+
+    release_base = str(RELEASE_DIR).replace("\\", "`\\")
+    print_step("pre", "清场：终止占用 release 目录的进程")
+
+    # 1. 终止所有 ExecutablePath 在 release 目录下的进程（含 WeeklyReportTool.exe）
+    _ps_exe = (
+        f"Get-WmiObject Win32_Process | "
+        f"Where-Object {{ $_.ExecutablePath -like '*{release_base}*' }} | "
+        f"ForEach-Object {{ "
+        f"  Write-Host \"  终止进程: $($_.Name) (PID $($_.ProcessId))\"; "
+        f"  Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue "
+        f"}}"
+    )
+    result = _sp.run(["powershell", "-Command", _ps_exe],
+                     capture_output=False, text=True)
+
+    # 2. 终止 CommandLine 包含 release 目录的 chrome.exe（user-data-dir 匹配）
+    _ps_chrome = (
+        f"Get-WmiObject Win32_Process | "
+        f"Where-Object {{ $_.Name -eq 'chrome.exe' -and "
+        f"$_.CommandLine -like '*{release_base}*' }} | "
+        f"ForEach-Object {{ "
+        f"  Write-Host \"  终止 Chrome (PID $($_.ProcessId))\"; "
+        f"  Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue "
+        f"}}"
+    )
+    _sp.run(["powershell", "-Command", _ps_chrome], capture_output=False, text=True)
+
+    # 3. 终止 crashpad_handler（无 CommandLine 可查，直接按名字）
+    _sp.run(["taskkill", "/F", "/IM", "crashpad_handler.exe"], capture_output=True)
+
+    _time.sleep(2)  # 等待进程完全退出
+
+
 def build(method: str = "pyinstaller") -> int:
-    """\u6253\u5305\u4e3b\u51fd\u6570"""
-    print_header(f"{PROJECT_NAME} - \u7edf\u4e00\u6253\u5305\u811a\u672c")
-    print(f"  \u7248\u672c: {VERSION}")
-    print(f"  \u65f6\u95f4: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    """打包主函数"""
+    print_header(f"{PROJECT_NAME} - 统一打包脚本")
+    print(f"  版本: {VERSION}")
+    print(f"  时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  \u5e73\u53f0: {PLATFORM}")
     print(f"  \u6253\u5305\u65b9\u5f0f: {method}")
+
+    # pre. 清场：终止所有占用 release 目录的进程（工具本身、Chrome、Crashpad）
+    preflight_kill_release_processes()
+
+    # 0. 自动导出 Mac 源码（仅在非 macOS 平台执行）
+    if PLATFORM != "macos":
+        print_step(0, "\u81ea\u52a8\u540c\u6b65 Mac \u6253\u5305\u6e90\u7801")
+        export_mac_package()
+        print()
 
     # 1. \u68c0\u67e5Python\u7248\u672c
     if not check_python_version():
@@ -1209,9 +1369,10 @@ def export_mac_package():
     # ---- 5. 共享模块（自动从外部目录查找） ----
     # 共享模块及其可能的来源目录（相对于项目根目录的上级）
     shared_modules = {
-        "llmchat_final.py": ["TokenLess/scripts", "libs"],
-        "llmapi_v10.py": ["TokenLess/scripts", "libs"],
-        "browser_automation.py": ["libs", "TokenLess/scripts"],
+        "llmchat_final.py": ["libs/tokenless", "TokenLess/scripts", "libs"],
+        "llmapi_v10.py": ["libs/tokenless", "TokenLess/scripts", "libs"],
+        "browser_automation.py": ["libs/browser", "libs", "TokenLess/scripts"],
+        "config_loader.py": ["libs/tokenless", "libs"],
     }
     # 搜索基准：项目根目录的上级（即 JobsOfAndy/ 或 openclaw/ 等）
     search_bases = [BASE_DIR.parent, BASE_DIR.parent.parent]

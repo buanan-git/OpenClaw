@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- 禁用 App Sandbox，允许本地 HTTP 服务器和浏览器通信 -->
+    <key>com.apple.security.app-sandbox</key>
+    <false/>
+    <!-- 允许加载未签名的动态库（PyArmor runtime） -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- 允许执行 JIT 编译代码 -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <!-- 允许使用未签名的可执行内存 -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

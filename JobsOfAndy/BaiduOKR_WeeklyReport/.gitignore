@@ -1,0 +1,86 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Browser data
+chrome_data/
+browser_profile/
+browser_state.json
+
+# Logs and temp files
+*.log
+*.tmp
+*.temp
+.progress.json
+pyarmor.bug.log
+
+# Config with sensitive data (keep template only)
+config/config.json
+release/*/config/config.json
+release/*/_internal/config/config.json
+
+# Build artifacts
+release/
+!release/.gitkeep
+# Mac 打包导出目录（每次 build 重新生成，源头在 scripts/ 正式源码）
+WeeklyReportTool_mac_source/
+# 临时调试数据和截图
+scripts/temp/
+# 历史版本归档（本地保留，不入库）
+"scripts/历史版本/"
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Archives
+*.zip
+*.tar.gz
+*.rar
+
+# Test and UAT
+UAT test/

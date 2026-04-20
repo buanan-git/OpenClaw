@@ -146,16 +146,62 @@ def get_chrome_path():
 
 def open_browser(url):
     """使用Chromium内核浏览器打开配置页面"""
-    # GUI模式下 subprocess 需要 CREATE_NO_WINDOW 标志
+    system = platform.system()
+
+    # macOS: 使用 open -n -a 强制启动新 Chrome 实例
+    # -n 确保即使 Chrome 已在运行也会新建独立进程，使 --args 必然生效
+    # 通过 LaunchServices 启动可自动清理 DYLD_* 等 PyInstaller 注入的环境变量
+    # 直接 Popen 二进制在打包环境下 Chrome 子进程仍会崩溃（1秒内退出），
+    # 已有 Chrome 实例接管页面显示但不连接我们的服务器，导致所有 fetch() 失效
+    if system == "Darwin":
+        chrome_path = get_chrome_path()
+        if chrome_path:
+            app_name = None
+            if ".app/" in chrome_path:
+                app_path = chrome_path.split(".app/")[0] + ".app"
+                app_name = os.path.basename(app_path).replace(".app", "")
+            if app_name:
+                try:
+                    # 使用 BASE_DIR 下的独立目录，避免与自动化脚本的 chrome_data 冲突
+                    config_browser_dir = os.path.join(BASE_DIR, 'chrome_data_config')
+                    os.makedirs(config_browser_dir, exist_ok=True)
+                    browser_name = "Edge" if "edge" in chrome_path.lower() else "Chrome"
+                    open_cmd = [
+                        'open', '-n', '-a', app_name,
+                        '--args',
+                        '--no-sandbox',
+                        '--disable-setuid-sandbox',
+                        '--disable-gpu',
+                        '--disable-dev-shm-usage',
+                        '--no-first-run',
+                        '--no-default-browser-check',
+                        f'--user-data-dir={config_browser_dir}',
+                        url,  # URL 必须在 --args 之后，作为 Chrome 命令行参数，否则走 Apple Events 可能丢失
+                    ]
+                    subprocess.Popen(open_cmd,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    print(f"  [浏览器] 已通过open -n强制新实例启动{browser_name}")
+                    return True
+                except Exception as e:
+                    print(f"  [浏览器] open -n启动失败: {e}")
+        # macOS fallback: 用系统默认浏览器
+        try:
+            subprocess.Popen(['open', url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(f"  [浏览器] 使用默认浏览器打开")
+            return True
+        except Exception as e:
+            print(f"  [浏览器] 默认浏览器打开失败: {e}")
+        return False
+
+    # Windows/Linux: 直接启动 Chrome/Edge
     creation_flags = 0
-    if platform.system() == "Windows":
+    if system == "Windows":
         creation_flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
 
     chrome_path = get_chrome_path()
 
     if chrome_path:
         try:
-            # 在已有Chrome窗口中打开新标签页
             subprocess.Popen([chrome_path, url],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            stdin=subprocess.DEVNULL, creationflags=creation_flags)
@@ -291,33 +337,35 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _send_response_bytes(self, content_bytes, content_type='application/json'):
+        """发送响应，自动设置 Content-Length 和 Connection: close"""
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(content_bytes)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(content_bytes)
+
     def do_GET(self):
         # 每次收到请求都更新心跳时间
         ConfigHandler.last_heartbeat = time.time()
 
         if self.path == '/':
-            self.send_response(200)
-            self.send_header('Content-type', 'text/html; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(CONFIG_HTML.encode('utf-8'))
+            self._send_response_bytes(
+                CONFIG_HTML.encode('utf-8'),
+                'text/html; charset=utf-8'
+            )
 
         elif self.path == '/api/config':
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
             cfg_file = os.path.join(CONFIG_DIR, 'config.json')
             if os.path.exists(cfg_file):
                 with open(cfg_file, 'r', encoding='utf-8') as f:
-                    self.wfile.write(f.read().encode('utf-8'))
+                    data = f.read().encode('utf-8')
             else:
-                self.wfile.write(b'{}')
+                data = b'{}'
+            self._send_response_bytes(data)
 
         elif self.path == '/api/progress':
-            # 读取进度
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-
             try:
                 if os.path.exists(PROGRESS_FILE):
                     with open(PROGRESS_FILE, 'r', encoding='utf-8') as f:
@@ -331,7 +379,9 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
             except:
                 data = {"status": "idle", "message": "读取进度失败"}
 
-            self.wfile.write(json.dumps(data, ensure_ascii=False).encode('utf-8'))
+            self._send_response_bytes(
+                json.dumps(data, ensure_ascii=False).encode('utf-8')
+            )
 
         elif self.path == '/api/start':
             ConfigHandler.start_triggered = True
@@ -339,14 +389,159 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
             # 立即将进度设为running，防止前端轮询到idle就停止
             init_progress()
             update_progress(0, "初始化", "正在启动...")
-            self.send_response(200)
-            self.send_header('Content-type', 'application/json')
-            self.end_headers()
-            self.wfile.write(b'{"success":true}')
+            self._send_response_bytes(b'{"success":true}')
+
+        elif self.path == '/manual':
+            manual_path = os.path.join(BASE_DIR, 'docs', '用户使用手册.md')
+            if os.path.exists(manual_path):
+                with open(manual_path, 'r', encoding='utf-8') as f:
+                    md_content = f.read()
+                # 简单的 Markdown → HTML 转换（标题、代码块、表格、列表）
+                import re
+                html_lines = []
+                lines = md_content.split('\n')
+                i = 0
+                in_table = False
+                in_code = False
+                in_ul = False
+                in_ol = False
+                while i < len(lines):
+                    line = lines[i]
+                    # 代码块
+                    if line.strip().startswith('```'):
+                        if not in_code:
+                            in_code = True
+                            html_lines.append('<pre><code>')
+                        else:
+                            in_code = False
+                            html_lines.append('</code></pre>')
+                        i += 1
+                        continue
+                    if in_code:
+                        html_lines.append(line.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;'))
+                        i += 1
+                        continue
+                    # 表格
+                    if line.strip().startswith('|'):
+                        if not in_table:
+                            in_table = True
+                            html_lines.append('<table>')
+                            cells = [c.strip() for c in line.strip().strip('|').split('|')]
+                            if i+1 < len(lines) and re.match(r'^\|[-| :]+\|$', lines[i+1].strip()):
+                                html_lines.append('<thead><tr>' + ''.join(f'<th>{c}</th>' for c in cells) + '</tr></thead><tbody>')
+                                i += 2
+                            else:
+                                html_lines.append('<tbody><tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>')
+                                i += 1
+                        else:
+                            cells = [c.strip() for c in line.strip().strip('|').split('|')]
+                            html_lines.append('<tr>' + ''.join(f'<td>{c}</td>' for c in cells) + '</tr>')
+                            i += 1
+                        continue
+                    else:
+                        if in_table:
+                            in_table = False
+                            html_lines.append('</tbody></table>')
+                    # 列表结束
+                    if in_ul and not line.startswith('- ') and not line.startswith('  '):
+                        html_lines.append('</ul>')
+                        in_ul = False
+                    if in_ol and not re.match(r'^\d+\.', line):
+                        html_lines.append('</ol>')
+                        in_ol = False
+                    # 标题
+                    m = re.match(r'^(#{1,6})\s+(.*)', line)
+                    if m:
+                        lvl = len(m.group(1))
+                        txt = m.group(2)
+                        aid = re.sub(r'[^\w\u4e00-\u9fff-]', '', txt.replace(' ', '-'))
+                        html_lines.append(f'<h{lvl} id="{aid}">{txt}</h{lvl}>')
+                        i += 1
+                        continue
+                    # 分隔线
+                    if re.match(r'^---+$', line.strip()):
+                        html_lines.append('<hr>')
+                        i += 1
+                        continue
+                    # 无序列表
+                    if line.startswith('- '):
+                        if not in_ul:
+                            in_ul = True
+                            html_lines.append('<ul>')
+                        txt = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', line[2:])
+                        txt = re.sub(r'`(.*?)`', r'<code>\1</code>', txt)
+                        html_lines.append(f'<li>{txt}</li>')
+                        i += 1
+                        continue
+                    # 有序列表
+                    m2 = re.match(r'^(\d+)\.\s+(.*)', line)
+                    if m2:
+                        if not in_ol:
+                            in_ol = True
+                            html_lines.append('<ol>')
+                        txt = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', m2.group(2))
+                        txt = re.sub(r'`(.*?)`', r'<code>\1</code>', txt)
+                        html_lines.append(f'<li>{txt}</li>')
+                        i += 1
+                        continue
+                    # 引用块
+                    if line.startswith('> '):
+                        txt = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', line[2:])
+                        txt = re.sub(r'`(.*?)`', r'<code>\1</code>', txt)
+                        html_lines.append(f'<blockquote>{txt}</blockquote>')
+                        i += 1
+                        continue
+                    # 普通段落
+                    if line.strip() == '':
+                        html_lines.append('')
+                    else:
+                        txt = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', line)
+                        txt = re.sub(r'`(.*?)`', r'<code>\1</code>', txt)
+                        html_lines.append(f'<p>{txt}</p>')
+                    i += 1
+                if in_table:
+                    html_lines.append('</tbody></table>')
+                if in_ul:
+                    html_lines.append('</ul>')
+                if in_ol:
+                    html_lines.append('</ol>')
+                body = '\n'.join(html_lines)
+                manual_html = f'''<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>周报自动化工具 - 用户使用手册</title>
+<style>
+body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:900px;margin:0 auto;padding:40px 20px;color:#333;line-height:1.7}}
+h1{{color:#667eea;border-bottom:3px solid #667eea;padding-bottom:10px}}
+h2{{color:#4a4a8a;border-bottom:1px solid #ddd;padding-bottom:6px;margin-top:36px}}
+h3{{color:#555;margin-top:24px}}
+h4{{color:#666}}
+table{{border-collapse:collapse;width:100%;margin:12px 0}}
+th{{background:#667eea;color:#fff;padding:10px 12px;text-align:left}}
+td{{padding:9px 12px;border:1px solid #ddd}}
+tr:nth-child(even){{background:#f8f9fa}}
+code{{background:#f3f4f6;padding:2px 6px;border-radius:3px;font-family:monospace;font-size:13px}}
+pre{{background:#1e1e1e;color:#d4d4d4;padding:18px;border-radius:8px;overflow-x:auto}}
+pre code{{background:none;color:inherit;padding:0}}
+blockquote{{border-left:4px solid #667eea;margin:12px 0;padding:8px 16px;background:#f0f2ff;color:#555;border-radius:0 6px 6px 0}}
+hr{{border:none;border-top:1px solid #eee;margin:24px 0}}
+ul,ol{{margin-left:24px;margin-bottom:10px}}
+li{{margin-bottom:4px}}
+.back-btn{{display:inline-block;margin-bottom:20px;padding:8px 16px;background:#667eea;color:#fff;text-decoration:none;border-radius:6px;font-size:14px}}
+.back-btn:hover{{background:#764ba2}}
+</style></head>
+<body>
+<a href="/" class="back-btn">← 返回配置页面</a>
+{body}
+</body></html>'''
+                self._send_response_bytes(manual_html.encode('utf-8'), 'text/html; charset=utf-8')
+            else:
+                self._send_response_bytes(b'<h2>404 - Manual not found</h2>', 'text/html; charset=utf-8')
 
         else:
             # 未知路径（如 /favicon.ico），返回404避免显示Method Not Allowed
             self.send_response(404)
+            self.send_header('Connection', 'close')
             self.end_headers()
 
     def do_POST(self):
@@ -382,12 +577,10 @@ class ConfigHandler(http.server.BaseHTTPRequestHandler):
 
                 with open(cfg_file, 'w', encoding='utf-8') as f:
                     json.dump(merged_config, f, indent=2, ensure_ascii=False)
-                self.send_response(200)
-                self.send_header('Content-type', 'application/json')
-                self.end_headers()
-                self.wfile.write(b'{"success":true}')
+                self._send_response_bytes(b'{"success":true}')
             except Exception as e:
                 self.send_response(500)
+                self.send_header('Connection', 'close')
                 self.end_headers()
 
 # 配置页面HTML（带实时进度显示）
@@ -444,7 +637,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 </head>
 <body>
 <div class="container" id="configPage">
-<div class="header"><h1>📋 周报自动化工具</h1><p>配置向导</p></div>
+<div class="header"><h1>📋 周报自动化工具</h1><p>配置向导</p><p style="margin-top:8px"><a href="/manual" target="_blank" style="color:rgba(255,255,255,0.9);font-size:13px;text-decoration:none;background:rgba(255,255,255,0.2);padding:4px 12px;border-radius:12px;border:1px solid rgba(255,255,255,0.4)">📖 查看用户使用手册</a></p></div>
 
 <div class="card">
 <div class="card-header">📜 用户协议与隐私政策</div>
@@ -495,6 +688,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <li><b>团队成员ID</b> - 需要汇总的成员工号，每行一个</li>
 <li><b>目标周</b> - 本周/上周/上上周</li>
 <li><b>LLM平台</b> - 大模型优化平台，推荐 BO</li>
+<li><b>LLM平台</b> - 若需进一步优化prompt可以在config/prompts目录下自行修改md格式的prompt文件：</li>
 </ul>
 </div>
 <div>
@@ -517,11 +711,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <div class="form-group">
 <label>我的员工ID：</label>
 <input type="text" id="my_id" placeholder="例如: s673090">
-<div class="hint">请输入你的员工ID（查看周报的URL地址中“id=”后的值）</div>
+<div class="hint">请输入你的员工ID（左侧“我的下属”查看自己周报的URL地址中“id=”后的值）</div>
 </div>
 
 <div class="form-group">
-<label>团队成员ID列表（查看周报的URL地址中“id=”后的值）：</label>
+<label>团队成员ID列表（查看“我的下属”成员的周报的URL地址中“id=”后的值）：</label>
 <textarea id="staff_ids" placeholder="s673090
 s801573
 s123456"></textarea>
@@ -558,6 +752,7 @@ s123456"></textarea>
 <div class="form-group" id="apikey_group">
 <label>API Key：</label>
 <input type="password" id="api_key" placeholder="填写API Key">
+<div class="hint" style="color:#e74c3c;font-size:12px;margin-top:4px;">⚠️ 默认为无效的key，请输入 <a href="https://oneapi-comate.baidu-int.com/token" target="_blank">oneapi-comate.baidu-int.com/token</a> 页面提供属于你自己的真实 API Key！</div>
 </div>
 </div>
 <div class="actions">
@@ -632,21 +827,23 @@ function onCallTypeChange(){
 
 function load(){
   fetch('/api/config').then(r=>r.json()).then(c=>{
-    document.getElementById('my_id').value=c.user?.my_id||'';
-    if(c.user?.staff_ids && c.user.staff_ids.length>0){
+    document.getElementById('my_id').value=(c.user&&c.user.my_id)||'';
+    if(c.user&&c.user.staff_ids&&c.user.staff_ids.length>0){
       document.getElementById('staff_ids').value=c.user.staff_ids.join('\\n');
     }
-    document.getElementById('target_week').value=c.weekly_report?.target_week??0;
+    var tw=c.weekly_report&&c.weekly_report.target_week!=null?c.weekly_report.target_week:0;
+    document.getElementById('target_week').value=tw;
     // 读取平台和调用方式
-    const platform = c.weekly_report?.default_platform||'BO';
-    const platformConfig = c.llm_platforms?.[platform]||{};
-    const callType = platformConfig.type||'api';
+    var platform=(c.weekly_report&&c.weekly_report.default_platform)||'BO';
+    var platformConfig=(c.llm_platforms&&c.llm_platforms[platform])||{};
+    var callType=platformConfig.type||'api';
     document.getElementById('call_type').value=callType;
     onCallTypeChange();
     if(callType==='api'){
       document.getElementById('default_platform').value=platform;
     }
-    document.getElementById('api_key').value=platformConfig.api_config?.api_key||c.llm_chat?.api_key||'';
+    var apiKey=(platformConfig.api_config&&platformConfig.api_config.api_key)||(c.llm_chat&&c.llm_chat.api_key)||'';
+    document.getElementById('api_key').value=apiKey;
   });
 }
 
@@ -678,7 +875,7 @@ function save(){
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify((() => {
       const callType=document.getElementById('call_type').value;
-      const platform=callType==='web'?'DS':(document.getElementById('default_platform')?.value||'BO');
+      const platform=callType==='web'?'DS':((document.getElementById('default_platform')&&document.getElementById('default_platform').value)||'BO');
       const apiKey=callType==='api'?document.getElementById('api_key').value.trim():'';
       const platformUpdate={};
       platformUpdate[platform]={type:callType,api_config:{api_key:apiKey}};
@@ -870,8 +1067,8 @@ def run_config_server():
     _register_pid()
 
     port = find_free_port()
-    socketserver.TCPServer.allow_reuse_address = False
-    server = socketserver.TCPServer(("", port), ConfigHandler)
+    socketserver.TCPServer.allow_reuse_address = True
+    server = socketserver.ThreadingTCPServer(("", port), ConfigHandler)
     print(f"  配置文件: http://localhost:{port}")
 
     # 先在后台线程处理请求，确保服务器就绪后再打开浏览器

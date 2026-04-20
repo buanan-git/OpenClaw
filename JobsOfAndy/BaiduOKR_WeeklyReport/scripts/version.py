@@ -85,7 +85,7 @@ SHARED_MODULES = [
 BUILD_CONFIG = {
     # PyInstaller 配置
     "pyinstaller": {
-        "console": False,  # 隐藏控制台窗口
+        "console": False,  # 隐藏控制台窗口（Mac下自动覆盖为True）
         "upx": True,  # 是否使用UPX压缩
         "onefile": False,  # 改为 False，避免启动时解压卡顿
         "optimize_level": 2,  # Python优化级别
@@ -102,6 +102,10 @@ BUILD_CONFIG = {
         "disable_console": False,  # 禁用控制台（Windows）
     },
 }
+
+# macOS 强制 console=True，避免 GUI 应用沙盒限制导致浏览器页面崩溃
+if sys.platform == "darwin":
+    BUILD_CONFIG["pyinstaller"]["console"] = True
 
 # ==================== 排除的模块（减少打包体积）====================
 EXCLUDED_MODULES = [

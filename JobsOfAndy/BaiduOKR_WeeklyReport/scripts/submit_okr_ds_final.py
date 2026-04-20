@@ -17,11 +17,19 @@ import subprocess
 
 # ==================== 导入浏览器自动化模块 ====================
 # 添加共享库路径
+_libs_tokenless = Path(__file__).parent.parent.parent / "libs" / "tokenless"
+_libs_browser = Path(__file__).parent.parent.parent / "libs" / "browser"
 _libs_path = Path(__file__).parent.parent.parent / "libs"
-if _libs_path.exists():
-    sys.path.insert(0, str(_libs_path))
-# 打包环境：browser_automation.pyc 与本脚本同目录
 _script_dir = str(Path(__file__).parent)
+# config_loader + llmapi 等共享模块
+if _libs_tokenless.exists():
+    sys.path.insert(0, str(_libs_tokenless))
+# browser_automation
+if _libs_browser.exists():
+    sys.path.insert(0, str(_libs_browser))
+elif _libs_path.exists():
+    sys.path.insert(0, str(_libs_path))
+# 打包环境：所有 .pyc 与本脚本同目录
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
 
@@ -351,11 +359,69 @@ else:
             await self._cleanup_playwright()
             if url is None: url = BASE_URL
             self.cdp_port = self._get_available_port()
-            cmd = [CHROME_PATH, f"--remote-debugging-port={self.cdp_port}", f"--user-data-dir={os.path.abspath(BROWSER_DEBUG_DIR)}", "--no-first-run", "--no-default-browser-check"]
-            if headless: cmd.extend(["--headless=new"])
-            cmd.append(url)
+
+            # 获取用户数据目录
+            user_data_dir = os.path.abspath(BROWSER_DEBUG_DIR)
+
+            # 基础启动参数
+            base_args = [
+                f"--remote-debugging-port={self.cdp_port}",
+                f"--user-data-dir={user_data_dir}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled"
+            ]
+
+            if headless:
+                base_args.append("--headless=new")
+
             try:
-                self.browser_process = subprocess.Popen(cmd, shell=False, creationflags=subprocess.CREATE_NO_WINDOW if platform.system()=="Windows" else 0)
+                if platform.system() == "Windows":
+                    # Windows: 直接启动
+                    cmd = [CHROME_PATH] + base_args + [url]
+                    self.browser_process = subprocess.Popen(
+                        cmd,
+                        shell=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW
+                    )
+                elif platform.system() == "Darwin":
+                    # macOS: 必须通过 open 命令启动浏览器
+                    # 直接 subprocess.Popen(chrome_path) 会继承 PyInstaller GUI 应用的沙盒限制，
+                    # 导致 Chrome 无法读取系统偏好设置而崩溃 (Aw, Snap!)
+                    iprint("[浏览器] macOS 模式：使用 open 命令启动（绕过沙盒限制）")
+
+                    # 从 CHROME_PATH 提取 .app 名称
+                    app_name = "Google Chrome"
+                    if ".app/" in CHROME_PATH:
+                        app_path = CHROME_PATH.split(".app/")[0] + ".app"
+                        app_name = os.path.basename(app_path).replace(".app", "")
+
+                    # Mac 特定参数
+                    mac_args = base_args + [
+                        "--disable-setuid-sandbox",
+                        "--disable-gpu-compositing",
+                    ]
+
+                    open_cmd = ["open", "-n", "-a", app_name, "--args"] + mac_args + [url]
+
+                    iprint(f"[浏览器] 执行命令: open -a {app_name} --args ...")
+                    self.browser_process = subprocess.Popen(
+                        open_cmd,
+                        shell=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                else:
+                    # Linux
+                    cmd = [CHROME_PATH] + base_args + ["--disable-setuid-sandbox", url]
+                    self.browser_process = subprocess.Popen(
+                        cmd,
+                        shell=False
+                    )
+
                 self.browser_pid = self.browser_process.pid
                 await asyncio.sleep(5)
                 self.playwright = await async_playwright().start()
@@ -370,7 +436,8 @@ else:
                 self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
                 self.save_state()
                 return True
-            except:
+            except Exception as e:
+                iprint(f"[浏览器] 启动失败: {e}")
                 await self._cleanup_playwright()
                 if self.browser_process:
                     try:
@@ -968,7 +1035,10 @@ def load_content_from_json():
     dprint(f"{'='*60}")
 
     try:
-        script_dir = Path(__file__).parent.absolute()
+        if getattr(sys, 'frozen', False):
+            script_dir = Path(sys.executable).parent.absolute()
+        else:
+            script_dir = Path(__file__).parent.absolute()
     except:
         script_dir = Path(os.getcwd())
 
@@ -1040,6 +1110,11 @@ def extract_projects_from_weekly_data():
 
 def check_network_connection():
     print("\n[网络检测] 检查网络连接...")
+    # macOS: Python socket 不走系统 SOCKS 代理，DNS 解析必然失败
+    # 跳过检查，实际连通性由浏览器（走系统代理）验证
+    if platform.system() == "Darwin":
+        print("  [OK] macOS: 跳过DNS检查（系统代理生效，由浏览器验证连通性）")
+        return True
     try:
         ip = socket.gethostbyname("okr.baidu-int.com")
         dprint(f"  [OK] 内网解析正常: {ip}")
