@@ -103,8 +103,8 @@ DEFAULT_AGG_PROMPT = (
 # 日志写入 releaseLog/win-log (mac-log)，不随 build 产物清理（面向开发阶段）
 _log_subdir = "mac-log" if sys.platform == "darwin" else "win-log"
 if _IS_FROZEN:
-    # EXE 在 release/MultiLLMSearch_vX_platform/ 下，上三级为项目根
-    _PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(BASE_DIR)))
+    # EXE 在 release/MultiLLMSearch_vX_platform/ 下，上两级为项目根（MultiLLMSearch/）
+    _PROJECT_DIR = os.path.dirname(os.path.dirname(BASE_DIR))
 else:
     _PROJECT_DIR = BASE_DIR
 LOGS_DIR = os.path.join(_PROJECT_DIR, "releaseLog", _log_subdir)
