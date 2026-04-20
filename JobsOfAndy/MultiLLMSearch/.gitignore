@@ -1,0 +1,36 @@
+# ===================== 敏感配置 =====================
+# config.json 含 API key、用户名、知识库 GUID，禁止入库
+config/config.json
+# browser_state 含登录 cookie/session，禁止入库
+config/browser_state*.json
+# 搜索历史（含用户搜索记录）
+config/history/
+
+# ===================== 浏览器数据 =====================
+# 各平台独立 Chrome 实例的用户数据（含登录 cookie）
+chrome_data_*/
+
+# ===================== 构建产物 =====================
+release/
+build/
+MultiLLMSearch_mac_source/
+# scripts/llmchat_final.py 是 libs/tokenless/llmchat_final.py 的构建产物
+scripts/llmchat_final.py
+
+# ===================== 运行时数据 =====================
+logs/
+llmRsp/
+output/
+# releaseLog 目录中的日志文件入库，仅排除大型日志内容
+# releaseLog/log-analysis.md 和 releaseLog/*-log/.gitkeep 保留
+releaseLog/win-log/*.log
+releaseLog/mac-log/*.log
+
+# ===================== Python 缓存 =====================
+__pycache__/
+*.pyc
+*.pyo
+
+# ===================== 临时文件 =====================
+temp/
+*.tmp

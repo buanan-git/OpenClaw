@@ -1,0 +1,121 @@
+{
+  "version": "1.0.0",
+  "description": "Multi-LLM-Search 配置文件",
+  "search": {
+    "agg_platform": "BO",
+    "description_agg_platform": "聚合总结使用的平台（必须是 api 类型）",
+    "agg_timeout": 360,
+    "description_agg_timeout": "聚合 API 单次调用超时（秒），默认360秒",
+    "default_platforms": [
+      "DS",
+      "DB",
+      "KM",
+      "QW"
+    ],
+    "description_default_platforms": "默认选中的平台列表",
+    "web_prompt_suffix": "（请以标准对话模式直接输出回答正文，禁止切换到文档生成、长文写作、深度思考等特殊模式）",
+    "description_web_prompt_suffix": "追加到 Web 平台 prompt 末尾的约束指令，防止平台切换到文档生成等模式导致响应抓取失败。留空则不追加。"
+  },
+  "llm_platforms": {
+    "DS": {
+      "name": "DeepSeek",
+      "type": "web",
+      "url": "https://chat.deepseek.com"
+    },
+    "DB": {
+      "name": "豆包",
+      "type": "web",
+      "url": "https://www.doubao.com/chat",
+      "timeout": 480
+    },
+    "KM": {
+      "name": "Kimi",
+      "type": "web",
+      "url": "https://www.kimi.com"
+    },
+    "QW": {
+      "name": "千问",
+      "type": "web",
+      "url": "https://tongyi.aliyun.com/qianwen/"
+    },
+    "GPT": {
+      "name": "ChatGPT",
+      "type": "web",
+      "url": "https://chatgpt.com/"
+    },
+    "GM": {
+      "name": "Gemini",
+      "type": "web",
+      "url": "https://gemini.google.com/"
+    },
+    "CD": {
+      "name": "Claude",
+      "type": "web",
+      "url": "https://claude.ai/"
+    },
+    "BO": {
+      "name": "百度OneAPI",
+      "type": "api",
+      "url": "https://oneapi-comate.baidu-int.com",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "deepseek-v3.1",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    }
+  },
+  "browser": {
+    "state_file": "config/browser_state.json",
+    "mode": "headful",
+    "chrome_paths": {
+      "windows": [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"
+      ],
+      "linux": "/usr/bin/google-chrome",
+      "mac": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    }
+  },
+  "knowledge_base": {
+    "enabled": true,
+    "parent_url": "https://ku.baidu-int.com/{your_path}",
+    "chrome_data_dir": "{project_dir}/chrome_data_KB",
+    "state_file": "{project_dir}/config/browser_state.json",
+    "repository_guid": "{your_repository_guid}",
+    "description_repository_guid": "知识库ID（用于API保存搜索结果）",
+    "parent_doc_guid": "{your_parent_doc_guid}",
+    "description_parent_doc_guid": "父文档ID（搜索结果保存在此文档下）",
+    "release_page_doc_guid": "{your_release_page_doc_guid}",
+    "description_release_page_doc_guid": "发布记录页面ID（历史版本表格）",
+    "release_repository_guid": "{your_release_repository_guid}",
+    "description_release_repository_guid": "发布知识库ID",
+    "release_parent_doc_guid": "{your_release_parent_doc_guid}",
+    "description_release_parent_doc_guid": "发布父目录ID",
+    "username": "{your_baidu_username}",
+    "description_username": "发布者邮箱前缀",
+    "selectors": {
+      "sidebar_node": ".catalog-tree .tree-node-content, .tree-node-content",
+      "add_button": ".tree-node-content:hover .add-icon, [class*='tree-node'] [class*='add'], .tree-node-actions button",
+      "new_doc_option": "text=新建文档",
+      "title_input": "[data-placeholder*='标题'], h1[contenteditable], .doc-title [contenteditable], .title-input",
+      "content_editor": ".ProseMirror, .ql-editor, [contenteditable='true'][class*='editor'], .doc-content [contenteditable]",
+      "save_indicator": "text=已保存, [class*='saved'], [class*='save-status']"
+    },
+    "timeouts": {
+      "page_load": 15,
+      "auto_save_wait": 5,
+      "between_pages": 3
+    }
+  },
+  "chrome_data_base_dir": "{请填写 MultiLLMSearch 项目目录的绝对路径}",
+  "description_chrome_data_base_dir": "chrome_data_XX 和 browser_state_XX.json 的存放根目录。留空时：打包版使用 EXE 同级目录，开发版使用项目根目录。打包版复用 dev 登录会话时，填写项目根目录路径，如 D:\\OpenClaw\\JobsOfAndy\\MultiLLMSearch",
+  "logging": {
+    "debug": false
+  }
+}
