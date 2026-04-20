@@ -942,7 +942,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "message": "聚合任务已在运行中，请稍候"})
                     return
                 existing_logs = existing_agg.get("logs", [])
-                TASKS[sid]["aggregate"] = {"status": "running", "content": None, "logs": existing_logs}
+                existing_content = existing_agg.get("content")  # 保留上次聚合内容，供增量检测使用
+                TASKS[sid]["aggregate"] = {"status": "running", "content": existing_content, "logs": existing_logs}
             t = threading.Thread(
                 target=_run_aggregate_thread,
                 args=(sid, task["agg_platform"], agg_prompt_prefix),
