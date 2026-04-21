@@ -849,3 +849,65 @@ CD 页面有一个"回到底部"的滚动按钮，位置与复制按钮重叠，
 | Claude 提交成功率 | F1/F4 修复后需 EXE 验证；发送按钮 selector 可能需要根据实际 UI 调整 |
 | ChatGPT 填写成功率 | F2 修复后需 EXE 验证；若 JS 强制 focus 仍失败则需进一步分析元素结构 |
 | CD | 2次 | 2 | 0 | 正常 |
+
+---
+
+## 报告 #5（2026-04-21）
+
+**分析日志**：`main_20260421_153035.log`
+
+### 分步耗时表
+
+| 平台 | Step1 定位输入框 | Step2 填写提交 | Step3 等待响应 | Step4 复制按钮 | 总耗时 | 结果 | 内容长度 | 重试 |
+|------|--------------|------------|------------|------------|------|------|-------|------|
+| DS | 4732ms ⚠️ | 10968ms | 51495ms | 3839ms | **81799ms** | ✅成功 | 3733字 | 否 |
+| DB | **304ms** ✅ | 9903ms | 54776ms | 3876ms | **79815ms** | ✅成功 | 2475字 | 否 |
+| KM | 876ms ✅ | **54642ms** 🔴 | **140691ms** 🔴 | 9402ms | **215492ms** | ❌失败 | 0 | 1次 |
+| QW | **178ms** ✅ | 21380ms | 64805ms | 3238ms | **97760ms** | ✅成功 | 3459字 | 否 |
+| GPT | 536ms ✅ | 10593ms | **25536ms** ✅最快 | 6182ms | **59151ms** ✅最短 | ✅成功 | **5676字** 最多 | 否 |
+| GM | 2831ms ⚠️ | 24979ms | **62066ms** 🔴判定失败 | — | 117700ms | ❌失败 | 0 | 否 |
+| CD | 887ms ✅ | 12558ms | 40848ms | 5226ms | **73012ms** | ✅成功 | 2962字 | 否 |
+
+### GM 失败根因（本轮新发现）
+
+**现象**：Gemini LLM 页面确实输出了响应，但工具判定为"提交失败"，主页面获取结果为空。
+
+**精确根因**：
+
+```
+get_response_length() selector 顺序错误：
+  1. 匹配到 .markdown（第7个 selector）
+  2. Gemini 历史对话页面有 65 个 .markdown 元素，总长 109720 字符
+  3. 基线 = 109720，提交后新响应在 shadow DOM 里（model-response 元素）
+  4. .markdown 无法感知 shadow DOM 内的新内容变化
+  5. 30s 内检测不到增量 → 判定为"提交失败"
+```
+
+**Gemini 专用选择器 `model-response:last-of-type` 排在 `.markdown` 之后**，只取最新响应（基线接近0），但因为 `.markdown` 先命中，从未到达 Gemini 专用逻辑。
+
+**修复（libs commit 7aae704）**：将 `model-response:last-of-type` shadow DOM 穿透逻辑移到 `get_response_length()` 最前面，在 selector 列表之前优先执行。
+
+### KM 失败根因
+
+- **Step2 54s**：`Locator.click` 连续两次 5000ms timeout，降级 JS 点击后提交状态不确定
+- **Step3 140s**：等待时间异常长（3倍正常值），说明 JS 点击后 prompt 未真正提交
+- **Step4 失败**：找到复制按钮但超出 Y 约束范围 [417, 712]（输入框 Y=717）
+
+### KB 阶段
+
+- **未启动新浏览器** ✅（KB 修复生效）
+- 认证通过本地 token 文件（`~/.config/uuap/.eac_ugate_token_buanan`）
+- 7个话题全部创建成功，2次网络重置后自动重试成功
+- 已发布：`https://ku.baidu-int.com/knowledge/HFVrC7hq1Q/pKzJfZczuc/nAwRVAkmdh/rcEG4EMJ-6-Iqi`
+
+### Claude/ChatGPT 修复验证
+
+| 修复项 | 验证结果 |
+|--------|---------|
+| Claude submit_prompt（F1）| ✅ 本轮 Claude 成功，Step2=12558ms，内容2962字 |
+| Claude fill_input 剪贴板（F1补充）| ✅ 无 Enter 导航问题复现 |
+| Claude 登录检测 URL 检查（F4）| ✅ 无 300s 等待循环复现 |
+| ChatGPT wcDTda 过滤（F2）| ✅ Step1 找到 `#prompt-textarea`，无 fallbackTextarea 干扰 |
+| Kimi Step1 highlight 移除（F3）| ✅ Step1=876ms（vs 4.4s） |
+| GM _find_start 计时修正（F5）| — GM 本轮在 Step3 失败，未到 Step4 |
+| KB 新浏览器问题 | ✅ 已修复，未启动新实例 |
