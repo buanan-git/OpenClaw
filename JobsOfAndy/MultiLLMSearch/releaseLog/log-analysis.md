@@ -960,9 +960,25 @@ for (const dbSel of dbSelectors) {
 
 同时从 `response_selectors` 数组中移除 `answerItem/answer-item/chatItem`，防止重复命中。
 
+**综合性判断说明**：DB 的修复不是孤立补丁，而是在 Gemini 修复（7aae704）已验证的模式上的延伸应用。
+两者共享同一结构性根因——`get_response_length()` 通用选择器循环对多元素页面做全量累加，导致历史对话积累的基线远高于新响应增量。
+Gemini 用 `:last-of-type` 只取最后一个 `model-response`，DB 用 `[length-1]` 只取最后一个 `answerItem`（因 class 动态拼接无法用类型伪类），策略完全一致。
+两个专用逻辑都置于通用 `response_selectors` 数组之前，是已验证有效的前置策略。后续若其他平台出现同类问题，应遵循同一模式处理。
+
 ### 打包状态
 
-本次 build（2026-04-21 16:35）已包含以下全部修复：
+⚠️ **测试环境是 Windows，需在 Windows 下重新打包才能生效**。
+
+WSL 内执行的 build（2026-04-21 16:35）产出的是 Linux 二进制（`MultiLLMSearch_v1.0.0_linux`），**无法在 Windows 运行**，Windows release 目录中的旧版本尚未更新。
+
+**Windows 打包操作**：在 Windows cmd/PowerShell 中执行：
+```bat
+cd D:\openclaw\JobsOfAndy\MultiLLMSearch
+python scripts\build.py
+```
+build.py 自动检测平台，从 `D:\openclaw\JobsOfAndy\libs\` 复制最新 libs，产出 `release\MultiLLMSearch_v1.0.0_windows\`。
+
+本次需打包的 libs 修复（全部在 `libs/tokenless/llmchat_final.py` 和 `libs/browser/kb_publisher.py`）：
 
 | commit | 修复内容 |
 |--------|---------|
