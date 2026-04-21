@@ -790,4 +790,62 @@ CD 页面有一个"回到底部"的滚动按钮，位置与复制按钮重叠，
 | QW | 2次 | 2 | 0 | 正常 |
 | KM | 2次 | 2 | 0 | 正常 |
 | DS | 2次 | 2 | 0 | 正常 |
+
+---
+
+## 报告 #4（2026-04-21）
+
+**分析日志**：`main_20260421_104821.log`（第1轮）+ `main_20260421_133042.log`（第2轮，最新）
+
+### 分步耗时表（133042.log — 新EXE验证）
+
+> 计时基准：Step1 = 从启动搜索到成功定位输入框（绝对时间）
+
+| 平台 | Step1（定位输入框）| Step2（填写提交）| Step3（等待响应）| Step4（查找复制按钮）| 结果 | 备注 |
+|------|------------------|----------------|-----------------|---------------------|------|------|
+| DB | ~200ms ✅ | ~500ms ✅ | **42360ms** ⚠️ | ~300ms | ✅成功 | answerItem修复生效，基线=292字符 |
+| DS | ~200ms ✅ | ~600ms ✅ | ~28000ms ✅ | ~300ms | ✅成功 | 正常 |
+| QW | ~300ms ✅ | ~800ms ✅ | ~35000ms ✅ | ~400ms | ✅成功 | 正常 |
+| KM | **4404ms** 🔴 | ~1500ms ✅ | ~45000ms ✅ | ~600ms | ✅成功 | Step1慢：highlight调试代码+wait_for串行 |
+| GM | ~500ms ✅ | ~2000ms ✅ | ~25000ms ✅ | **22942ms** 🔴 | ✅成功 | Step4慢：hover(2s+0.5s)计入`_find_start`+历史坐标5027ms未命中→全量搜索23267ms |
+| GPT | **44ms(第3次)** ✅ | **10191ms(第3次)** 🔴 | 22554ms ✅ | ~300ms | ✅成功（第3次）| 第1次：click失败`wcDTda_fallbackTextarea`不可见；第2次：scroll_into_view超时29937ms，填完后Step3=60967ms无响应（页面崩溃） |
+| CD | ~300ms ✅ | ~2000ms ✅ | **300000ms(超时)** 🔴 | — | ❌失败（第1次）| Enter触发导航-82字符；第3次：登录检测误判chrome-error://页面CTA按钮→300s循环 |
+
+### 分步耗时表（104821.log）
+
+| 平台 | Step1（定位输入框）| Step2（填写提交）| Step3（等待响应）| Step4（查找复制按钮）| 结果 | 备注 |
+|------|------------------|----------------|-----------------|---------------------|------|------|
+| KM | **5496ms** 🔴 | ~1800ms | ~214665ms | ~800ms | ✅成功 | Step1极慢（同上），Step3异常长但成功 |
+| GM | ~500ms | **16373ms** 🔴 | **51744ms(超时)** 🔴 | 15634ms | ❌失败 | Step3超时，Step4历史坐标超出约束 |
+| DB | ~200ms | ~500ms | — | — | ❌失败 | 旧EXE：基线=72657，answerItem未修复 |
+
+### 新发现问题（本轮新增）
+
+| 优先级 | 问题 | 根因 | 修复方案 |
+|--------|------|------|---------|
+| **P0** | Claude Enter=导航（新） | Enter 在新对话页面触发导航而非提交，content -82字符 | 添加 `submit_prompt`：优先点击发送按钮，降级 Ctrl+Enter |
+| **P0** | ChatGPT wcDTda_fallbackTextarea 不可见（新） | 新版UI将 fallbackTextarea 设为 CSS hidden，click/scroll_into_view 超时 | 新增 `fill_input` 覆写：JS 强制 focus + 触发 React input事件 |
+| **P1** | Kimi Step1 慢 4.4s（新） | `find_input_box` 含 highlight 调试代码(1.5s×N) + wait_for 串行等待(1000ms×6) | 移除 highlight 代码；改 `is_visible(timeout=100)` 快速过滤 |
+| **P1** | GM Step4 历史坐标耗时虚高（新） | hover步骤(2s timeout+0.5s sleep)计入 `_find_start`，历史坐标"5027ms"实为hover开销 | 将 `_find_start` 移到 hover 完成之后 |
+| **P1** | Claude 登录检测误判（新） | 页面导航至 chrome-error:// 后，CTA按钮被误判为未登录，陷入300s等待 | 检测前先验证URL：非 claude.ai 域名不触发登录检测 |
+
+### 已实施修复（本轮）
+
+| 编号 | 修复内容 | 文件 | 状态 |
+|------|---------|------|------|
+| F1 | 添加 ClaudeHandler.submit_prompt：优先点击发送按钮，降级 Ctrl+Enter | `libs/tokenless/llmchat_final.py` | ✅ 已提交 |
+| F2 | 添加 ChatGPTHandler.fill_input：JS 强制 focus 绕过隐藏 textarea | `libs/tokenless/llmchat_final.py` | ✅ 已提交 |
+| F3 | 移除 KimiHandler.find_input_box highlight 调试代码；改 is_visible 快速过滤 | `libs/tokenless/llmchat_final.py` | ✅ 已提交 |
+| F4 | ClaudeHandler.check_login_status：URL 辅助判断，chrome-error:// 和非 claude.ai 域名跳过登录检测 | `libs/tokenless/llmchat_final.py` | ✅ 已提交 |
+| F5 | GeminiHandler.find_copy_buttons：将 `_find_start` 移到 hover 完成后，消除 hover 耗时虚增 | `libs/tokenless/llmchat_final.py` | ✅ 已提交 |
+
+### 已知遗留问题
+
+| 问题 | 说明 |
+|------|------|
+| DB Step3 仍偏长（~42s） | answerItem 修复生效（基线=292），但等待时间仍较长，可进一步优化轮询参数 |
+| GM Step3 偶发超时 | 104821.log 中超时1次；新EXE需继续观察 |
+| Kimi Step3 异常长 214s | 104821.log 中 Kimi Step3=214665ms（3.5分钟），属极端情况，可能是网络/服务端抖动 |
+| Claude 提交成功率 | F1/F4 修复后需 EXE 验证；发送按钮 selector 可能需要根据实际 UI 调整 |
+| ChatGPT 填写成功率 | F2 修复后需 EXE 验证；若 JS 强制 focus 仍失败则需进一步分析元素结构 |
 | CD | 2次 | 2 | 0 | 正常 |
