@@ -988,3 +988,83 @@ build.py 自动检测平台，从 `D:\openclaw\JobsOfAndy\libs\` 复制最新 li
 | 7aae704 | GM get_response_length selector 前置 |
 | e16bd84 | KM click fallback + Y约束放宽 |
 | **2a12b4b** | **DB answerItem 只取最后一个（本次新增）** |
+
+---
+
+## 报告 #6（2026-04-21）
+
+**分析日志**：`main_20260421_170846.log`
+**重要前提**：本次运行的是**旧 Windows EXE**（`release\MultiLLMSearch_v1.0.0_windows`，build 于上轮修复之前），不含 db22dcd/4b331cf/7aae704/2a12b4b 等任何新修复。本轮测试实质是验证**旧代码行为**及**新修复方向的正确性**。
+
+### 分步耗时表（第1轮）
+
+| 平台 | Step1 | Step2 | Step3 | Step4 | Step5 | 总耗时 | 结果 | 内容长度 |
+|------|-------|-------|-------|-------|-------|--------|------|---------|
+| DS | 421ms | 7948ms | 29949ms | 4198ms | 7108ms | **50.4s** | ✅成功 | 1700字 |
+| DB | 441ms | 6082ms | 18063ms | 3826ms | 6809ms | **36.3s** | ✅成功 | 666字 |
+| KM | 540ms | 6822ms | 81878ms | 2864ms | — | **102.9s** | ✅成功 | 2290字 |
+| QW | 257ms | 6941ms | 42124ms | 2738ms | 2776ms | **57.2s** | ✅成功 | 1739字 |
+| GPT | 421ms | — | — | — | — | **16.0s** | ❌失败 | 0 |
+| GM | 3436ms | 14873ms | 62367ms | — | — | **97.7s** | ❌失败 | 0 |
+| CD | — | — | — | — | — | **94.8s** | ❌失败（平台侧） | 0 |
+
+### GPT 失败根因（精确分析）
+
+**现象**：`[OK] 检测到输入框 (textarea)，已登录`（check_login_status 在 1500ms 内找到） → `没有找到输入框，退出`（find_input_box 421ms 后退出）
+
+**矛盾点**：同一个 `textarea` 选择器，`check_login_status` 能找到，`find_input_box` 找不到。
+
+**根本原因**：`find_input_box` 快速路径用 `is_visible(timeout=100ms)` 遍历所有 selector，100ms 不足以等待页面渲染 contenteditable div；`textarea` selector 命中的是不可见的 fallbackTextarea（`wcDTda_fallbackTextarea`，CSS hidden），bounding_box width ≤ 100 被过滤；降级路径同样如此。而 `check_login_status` 用 `timeout=1500ms` 充裕等待，所以能命中。
+
+**结构性根因**：ChatGPT 当前页面主输入框是 `div[contenteditable="true"]`（新 UI），而旧 EXE 的 `find_input_box` 对 contenteditable div 的等待时间（100ms）不足以覆盖页面渲染延迟。
+
+**新修复（db22dcd）评价** ✅：
+- 将 `div[contenteditable="true"][id="prompt-textarea"]` 和 `div[contenteditable="true"]` 列在最前
+- `is_visible(timeout=100)` 快速过滤 + fallback 过滤（class 含 fallback 跳过）
+- 降级路径补充 `.all()` 逐个检查
+- 方向完全正确，需要 Windows 重新打包后验证
+
+### Gemini 失败根因（精确分析）
+
+**关键诊断数据**（旧 EXE 对 Gemini 页面的实时快照，第870-871行）：
+```
+[诊断-选择器] .markdown: 68个元素, 总长度=111393
+[诊断-选择器] [class*="response"]: 950个元素, 总长度=561259
+[初始] 响应内容长度: 1460 字符（基线）
+```
+
+**矛盾点**：`.markdown` 返回 111393，但基线却是 1460，说明命中基线的不是 `.markdown`，而是更靠前的某个 selector（最可能是 `model-response:last-of-type`，旧 EXE 里它排在后面但仍在 shadow DOM 兜底之前，恰好返回了前一轮响应的 1460 字符）。
+
+**响应无法被感知**：Gemini 新响应渲染在 shadow DOM 内的新 `model-response` 元素。旧 EXE 依靠 1460 字符基线，30s 内 `get_response_length()` 返回值无变化（新 model-response 短时期 < 50 chars，落到 .markdown = 111393 或 shadow DOM 兜底，均不能反映真实增量） → 误判提交失败，跳过 Step4/Step5，用户在页面上看到响应但工具不知道。
+
+**两轮均在 1460 基线卡住**（第1轮基线=1460，第2轮重试基线仍=1460），证实旧 EXE 检测逻辑对 Gemini 持续失效。
+
+**新修复（7aae704）评价** ✅：
+- 将 `model-response:last-of-type` + shadow DOM 穿透提到 `get_response_length()` **最前**（早于 `.markdown` 等一切 selector）
+- 基线从 1460（旧响应）变化为：新 model-response 创建后跟踪其内容增长，从 0 开始稳定增长
+- 需要配合 Windows 重新打包后验证
+
+**新修复的一个潜在风险**（未验证）：新 model-response 创建时 < 50 chars 会 fall through，此时 `.markdown` 返回 111393，与 baseline=1460 相比是巨大跳变，可能触发误判"内容增长"，导致过早稳定。需要观察实际日志中新响应阶段 model-response 是否会在 < 50 chars 阶段回落。
+
+### Claude 失败（平台侧，略）
+
+`Execution context was destroyed` = 提交后页面导航（Claude 平台刷新），Playwright 上下文销毁，与代码无关，属平台侧行为。
+
+### DB 成功——新修复方向验证
+
+DB 第1轮成功（基线正常、18s 等待、666字），表明旧 EXE 在 DB **非历史积累**页面上是正常的。新修复（2a12b4b）的价值在历史积累场景（如报告#5第2轮 baseline=75910）中体现，本轮未触发该场景。
+
+### KM 成功——Step1 改进验证
+
+Step1=540ms（vs 旧版 4400ms+），KM highlight 调试代码移除（db22dcd）效果显著，但本轮运行的是**旧 EXE**，此处 540ms 是旧版偶发快速命中，不能归功于修复。需新 EXE 验证稳定性。
+
+### 修复状态与待办
+
+| 修复 | 新 EXE 是否已含 | 是否已验证 |
+|------|--------------|----------|
+| GPT find_input_box（db22dcd）| ❌ 旧 EXE | ❌ 待 Windows 打包验证 |
+| GM get_response_length 前置（7aae704）| ❌ 旧 EXE | ❌ 待 Windows 打包验证 |
+| Claude fill_input 剪贴板（4b331cf）| ❌ 旧 EXE | ❌ |
+| DB answerItem 最后一个（2a12b4b）| ❌ 旧 EXE | ❌ |
+| KM Step1 highlight 移除（db22dcd）| ❌ 旧 EXE | ❌ |
+| **下一步** | **在 Windows 重建 EXE，再次测试** | — |
