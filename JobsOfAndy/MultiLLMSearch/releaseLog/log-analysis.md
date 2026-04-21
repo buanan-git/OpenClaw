@@ -1161,3 +1161,137 @@ get_response_length() 返回值全程固定 = 1460（旧响应长度）：
 | DB 2a12b4b（answerItem 最后一个）| — 本轮 DB 非历史积累场景，未触发，正常成功 |
 | Claude fill_input 剪贴板（4b331cf）| ✅ CD 本轮成功 1980 字 |
 | GPT Step4 复制按钮 | ❌ **新发现问题**：JS 找到候选但走"未点击"路径，原生 Playwright 查找失败 |
+
+---
+
+## 报告 #8｜2026-04-22 00:29 ｜ main_20260422_002920.log
+
+> **EXE 版本**：build 23:28:37（含 e152811，即 GM 90s 超时修复）
+> **测试 prompt**：243 字符复杂技术 prompt（DeepSeek 671B INT8 并发计算题）
+> **结果**：3 平台失败（GM/DB/GPT），3 平台成功（DS/QW/KM），CD 成功（含重试）
+
+---
+
+### 全链路耗时对比表
+
+| 平台 | Step1(ms) | Step2(ms) | Step3(ms) | Step4(ms) | 总耗时(ms) | 结果 | 内容长度 |
+|------|-----------|-----------|-----------|-----------|-----------|------|---------|
+| DS   | 284       | 7245      | 53447     | 3756      | 77921     | ✅   | 3658字  |
+| QW   | 127       | 6625      | 46017     | 2696      | 60433     | ✅   | 2903字  |
+| KM   | 565       | 11279     | 153558    | 20669     | 201007    | ✅   | 6916字  |
+| CD   | 1185/1061 | 4689/4458 | 35265/65996| 6392/12498 | 51927/92337 | ✅(重试)| 4897字 |
+| GM   | 3637      | 32085     | **104331**| —         | —         | ❌   | —      |
+| DB   | 496/271   | 9019/5665 | **61465/61692** | — | —     | ❌   | —      |
+| GPT  | 283/231   | —/4225    | —/34413   | —/2958    | —/46552   | ❌/❌| —      |
+
+> GM/DB Step3 超时失败；GPT 第1次 Step1 失败（页面时序），第2次 Step3 成功但 Step4 复制按钮找不到
+
+---
+
+### Gemini 分析——e152811（90s）已在 EXE 中，但复杂 prompt 响应 >100s 仍超时
+
+**关键数据**：
+- Step3 = 104331ms ≈ 120 + overhead（第二次也是 ~102s）
+- `[初始] 响应内容长度: 1460 字符（基线）`（与历次完全一致）
+- `[诊断-选择器] .markdown: 73个元素, 总长度=120166`
+
+**验证 e152811 已生效**：Step3=104s，原通用超时是 `max_wait_first(50)+max_wait_stable(10s)=60s`，e152811 将 GM 改为 90s，`90+10+overhead≈102s`，与观测完全吻合。说明 e152811 **确实进了 EXE 并生效**，但此 243 字符复杂 prompt 的 Gemini 响应完成时间 >100s，超出 90s 上限。
+
+**根因**（与报告#5/#6/#7 完全一致，本轮再次确认）：
+- Gemini 批量 DOM 提交机制：响应生成过程中不更新 `.markdown`，全部完成后一次性写入
+- `get_response_length()` 基线 = 1460（旧 model-response shadow DOM），等待期间从未变化
+- 复杂 prompt 响应时间 >100s，超出当前 90s 上限
+
+**修复（commit c20f258）**：`max_wait_first` Gemini 从 90s → **120s**
+
+---
+
+### 豆包分析——复杂 prompt 响应 >60s 超时，根因类似 Gemini
+
+**关键数据**（两次执行）：
+- 第1次：Step1=496ms, Step2=9019ms, Step3=**61465ms**（超时）
+- 第2次：Step1=271ms, Step2=5665ms, Step3=**61692ms**（超时）
+- `[初始] 响应内容长度: 77489 字符（基线）`（两次完全一致 = 历史消息积累虚高）
+- `[警告] 未检测到首次内容变化`
+
+**注意**：基线 77489 说明 2a12b4b 的 answerItem 专用修复仍然存在问题。两次超时时间极其接近（61465ms vs 61692ms），精准落在 `max_wait_first=50s + max_wait_stable=10s + overhead=1~2s = 61~62s`，说明是 50s 超时触发，豆包的复杂 prompt 响应同样未在 50s 内出现首次变化。
+
+**根因**：
+1. 豆包对复杂 prompt 的响应时间 >60s（批量 DOM 提交机制，类似 Gemini）
+2. 通用 `max_wait_first=50s` 不够
+3. 基线 77489 说明 answerItem 专用 JS 可能未正确取到最后一条新消息的 length，需进一步排查
+
+**修复（commit c20f258）**：`max_wait_first` doubao.com 新增 **90s**（原通用 50s）
+
+---
+
+### ChatGPT 分析——Step1 间歇性时序失败 + Step4 复制按钮持续失败
+
+**第1次（失败，13s）**：
+- Step1=283ms：`is_visible(100ms)` 全部超时，`没有找到输入框，退出`
+- 根因：ChatGPT 导航后页面加载慢，100ms 超时的 `is_visible` 全部失败（时序问题）
+
+**第2次（Step4失败，46s）**：
+- Step1=231ms：找到 `div[contenteditable="true"][id="prompt-textarea"]` ✅
+- Step2=4225ms：粘贴 243 字符成功 ✅
+- Step3=34413ms：等待响应成功 ✅
+- Step4=2958ms：复制按钮**失败**
+
+**Step4 详细日志**：
+```
+[滚动] JS扫描命中底部按钮: 'clicked_fallback:pos=relative,x=874,y=735'  ← 滚动按钮（非复制）
+[hover] hover响应区域 ([data-message-author-role="assistant"])
+[滚动] JS扫描发现候选但未点击: candidates:[
+  {"label":"","pos":"relative","x":866,"y":702,"w":32}  ← 无label，w=32 = 真正的复制按钮
+]
+[滚动] 原生按钮未找到（页面已在底部或按钮不可见）
+```
+
+**根因精确分析**：
+1. `_click_scroll_to_bottom`（被步骤2末尾调用）的 JS `次选` 条件：`!c.label && c.w < 30`
+2. 复制按钮 w=32~33，**略超过阈值**，进入 `candidates:...` 路径（发现但未点击）
+3. 步骤3 精确 aria-label（`button[aria-label="复制回复"]` 等）查找失败（ChatGPT aria-label 可能不稳定）
+4. 步骤4 `button:has(svg use)` 在 assistant 区域找不到（SVG use 结构可能已变更）
+
+**第3次（Step3成功但Step4仍失败，79s）**：同上，进一步确认是持续性问题
+
+**修复（commit c20f258）**：新增**步骤5 JS直点**
+- 在坐标约束范围内（Y=min_y+50 ~ input_y-5，X=input_x-50 ~ input_x+300）
+- 查找所有无 label 或 label 含"复制"的小图标按钮（10 ≤ w ≤ 50，10 ≤ h ≤ 50）
+- 取 Y 最大（最靠近底部）的按钮，直接 JS click
+- click 后返回 elementFromPoint 元素句柄，让正常流程读取剪贴板
+
+---
+
+### 与报告#7（174350.log）对比
+
+| 维度 | 报告#7（174350.log）| 报告#8（002920.log）|
+|------|-------------------|-------------------|
+| EXE 包含提交 | 含 7aae704（GM selector）、e152811（待确认误判）| 含 7aae704 + e152811（已确认） |
+| Gemini Step3 | 2x ~95s（90+overhead）| 2x ~102~104s（仍超时） |
+| Gemini 根因 | 90s 不足（简单prompt ~61~63s，复杂>90s）| 确认同根因，复杂 prompt >100s |
+| 豆包 Step3 | ✅ 成功（非超时场景）| ❌ 61s 精准超时 |
+| GPT Step1 | 第1次 62ms 成功，第2次 8ms 无 input 失败 | 第1次 283ms 时序失败，第2次 231ms 成功 |
+| GPT Step4 | 候选但未点击（w=33），JS fallback 3508字成功 | 同上，但第2/3次均完全失败 |
+| CD | ✅ 3266字 | ✅ 4897字（含重试） |
+
+**关键变化**：
+- Gemini 超时时间从 ~95s 增加到 ~102~104s，确认 e152811（90s）已生效，但复杂 prompt 响应时间持续增大
+- 豆包由报告#7 的成功变为报告#8 的双次失败，确认是 prompt 复杂度导致的超时问题
+- GPT 复制按钮问题从报告#7 的"偶尔第2次成功"退化为完全失败，说明需要专项修复
+
+---
+
+### 修复验证状态（截至 commit c20f258）
+
+| 修复 | commit | 状态 |
+|------|--------|------|
+| GM selector model-response 前置 | 7aae704 | ✅ 已入 EXE，selector 正确 |
+| GM max_wait_first 90s | e152811 | ✅ 已入 EXE，简单 prompt 可用 |
+| GM max_wait_first 120s | c20f258 | ⏳ 待入 EXE 验证 |
+| DB answerItem 只取最后一个 | 2a12b4b | ⚠️ 简单 prompt 有效，复杂仍失败 |
+| DB max_wait_first 90s | c20f258 | ⏳ 待入 EXE 验证 |
+| GPT fallbackTextarea 过滤 | db22dcd | ✅ Step1 稳定 |
+| GPT Step4 步骤5 JS直点 | c20f258 | ⏳ 待入 EXE 验证 |
+| Claude fill_input 剪贴板 | 4b331cf | ✅ 稳定 |
+
