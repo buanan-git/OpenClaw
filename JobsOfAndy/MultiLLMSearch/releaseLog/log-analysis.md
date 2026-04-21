@@ -911,3 +911,64 @@ get_response_length() selector 顺序错误：
 | Kimi Step1 highlight 移除（F3）| ✅ Step1=876ms（vs 4.4s） |
 | GM _find_start 计时修正（F5）| — GM 本轮在 Step3 失败，未到 Step4 |
 | KB 新浏览器问题 | ✅ 已修复，未启动新实例 |
+
+---
+
+## 报告 #5 追记（2026-04-21 第2轮）
+
+**第2轮 Prompt**：「你是一名汽车行业专家，量纲：1.25万台/月，这里的量纲是什么意思？」（80字符）
+
+### 分步耗时表（第2轮）
+
+| 平台 | Step3 基线 | Step3 结果 | 结果 |
+|------|-----------|-----------|------|
+| DB | **75910字符**（历史积累）| 30s 无变化 | ❌失败 |
+| GM | **110517字符**（历史积累）| 30s 无变化 | ❌失败 |
+| 其他平台 | 正常 | 正常 | ✅成功 |
+
+### DB（豆包）失败根因
+
+**与 Gemini 完全相同的问题模式：**
+
+```
+get_response_length() 使用 response_selectors 数组：
+  - selector: [class*="answerItem"]
+  - forEach 累加所有历史对话的 answerItem → 75910 字符基线
+  - 新响应追加到最后一个 answerItem，总字符长度仍变化
+  - 但因为基线虚高（75910），MIN_NEW_CONTENT=100 需要：75910+100=76010
+  - 实际可能因页面状态（短文本响应）导致变化被掩盖 → 30s 判定失败
+```
+
+**GM 失败**：基线 = 110517（与第1轮一致），fix commit 7aae704 在源码已修复但彼时未打包。
+
+### 修复（libs commit 2a12b4b）
+
+在 `get_response_length()` 的 Gemini 专用逻辑之后，`response_selectors` 数组之前，新增豆包专用逻辑：
+
+```javascript
+// 只取最后一个 answerItem，与 Gemini last-of-type 策略一致
+const dbSelectors = ['[class*="answerItem"]', '[class*="answer-item"]', '[class*="chatItem"]'];
+for (const dbSel of dbSelectors) {
+    const dbItems = document.querySelectorAll(dbSel);
+    if (dbItems.length > 0) {
+        const lastItem = dbItems[dbItems.length - 1];
+        const dbText = (lastItem.innerText || lastItem.textContent || '');
+        if (dbText.length > 20) return dbText.length;
+    }
+}
+```
+
+同时从 `response_selectors` 数组中移除 `answerItem/answer-item/chatItem`，防止重复命中。
+
+### 打包状态
+
+本次 build（2026-04-21 16:35）已包含以下全部修复：
+
+| commit | 修复内容 |
+|--------|---------|
+| db22dcd | Claude submit_prompt、登录检测URL、KM highlight、GM _find_start、ChatGPT fallbackTextarea 过滤 |
+| 4b331cf | Claude fill_input 剪贴板粘贴、ChatGPT fill_input JS focus |
+| bbb0a96 | KB SANDBOX_USERNAME 修复 |
+| 7aae704 | GM get_response_length selector 前置 |
+| e16bd84 | KM click fallback + Y约束放宽 |
+| **2a12b4b** | **DB answerItem 只取最后一个（本次新增）** |
