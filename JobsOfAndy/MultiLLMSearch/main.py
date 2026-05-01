@@ -111,30 +111,105 @@ LOGS_DIR = os.path.join(_PROJECT_DIR, "releaseLog", _log_subdir)
 LOG_FILE = None  # 在 main() 中初始化
 
 
-class TeeOutput:
-    """将输出同时写入控制台和日志文件"""
-    def __init__(self, original_stream, log_file):
-        self.original = original_stream  # noconsole 模式下为 None
-        self.log_file = log_file
-        self._buffer = ""
-        self._lock = threading.Lock()
+class _LogManager:
+    """单例日志文件管理器，统一处理文件句柄、轮转和同步。
+
+    解决 TeeOutput 多实例共享文件但各自为政的问题：
+    stdout 和 stderr 两个 TeeOutput 都通过此单例写入同一文件，
+    轮转状态全局一致，避免一个实例轮转后另一个仍写旧句柄。
+    """
+    _instance = None
+    _lock = threading.Lock()
+    MAX_LOG_SIZE = 100 * 1024          # 100KB
+    FSYNC_INTERVAL = 1.0               # 秒，降低 fsync 频率
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._log_file = None
+            cls._instance._log_path = None
+            cls._instance._seq = 0
+            cls._instance._last_fsync = 0
+        return cls._instance
+
+    def open(self, path):
+        with self._lock:
+            if self._log_file:
+                try:
+                    self._log_file.close()
+                except Exception:
+                    pass
+            self._log_path = path
+            self._seq = 0
+            self._last_fsync = 0
+            self._log_file = open(path, "a", encoding="utf-8")
+            return self._log_file
 
     def write(self, text):
         with self._lock:
-            # 写入控制台（noconsole 时 original 为 None，跳过）
-            if self.original is not None:
+            if not self._log_file:
+                return
+            try:
+                # 检查轮转
+                if os.path.exists(self._log_path):
+                    size = os.path.getsize(self._log_path)
+                    if size >= self.MAX_LOG_SIZE:
+                        self._log_file.close()
+                        self._seq += 1
+                        base, ext = os.path.splitext(self._log_path)
+                        new_path = f"{base}_{self._seq}{ext}"
+                        self._log_path = new_path
+                        self._log_file = open(new_path, "a", encoding="utf-8")
+
+                self._log_file.write(text)
+                self._log_file.flush()
+
+                # 定时 fsync，避免每次 write 都磁盘 I/O
+                now = time.time()
+                if now - self._last_fsync >= self.FSYNC_INTERVAL:
+                    os.fsync(self._log_file.fileno())
+                    self._last_fsync = now
+            except Exception:
+                pass
+
+    def flush_and_fsync(self):
+        with self._lock:
+            if self._log_file:
                 try:
-                    self.original.write(text)
-                    self.original.flush()
+                    self._log_file.flush()
+                    os.fsync(self._log_file.fileno())
+                    self._last_fsync = time.time()
                 except Exception:
                     pass
-            # 写入日志文件
-            if self.log_file:
+
+    def close(self):
+        with self._lock:
+            if self._log_file:
                 try:
-                    self.log_file.write(text)
-                    self.log_file.flush()
+                    self._log_file.close()
                 except Exception:
                     pass
+                self._log_file = None
+                self._log_path = None
+
+
+class TeeOutput:
+    """将输出同时写入控制台和日志文件（通过 _LogManager 单例）"""
+
+    def __init__(self, original_stream):
+        self.original = original_stream  # noconsole 模式下为 None
+        self._mgr = _LogManager()
+
+    def write(self, text):
+        # 写入控制台（noconsole 时 original 为 None，跳过）
+        if self.original is not None:
+            try:
+                self.original.write(text)
+                self.original.flush()
+            except Exception:
+                pass
+        # 写入日志文件（由单例统一处理轮转和 fsync）
+        self._mgr.write(text)
 
     def flush(self):
         if self.original is not None:
@@ -142,11 +217,7 @@ class TeeOutput:
                 self.original.flush()
             except Exception:
                 pass
-        if self.log_file:
-            try:
-                self.log_file.flush()
-            except Exception:
-                pass
+        self._mgr.flush_and_fsync()
 
 
 def _init_logging():
@@ -154,14 +225,18 @@ def _init_logging():
     global LOG_FILE
     try:
         os.makedirs(LOGS_DIR, exist_ok=True)
+        # 清理历史日志（保留最近 20 个，因启用轮转后文件数会增多）
+        _cleanup_old_logs(LOGS_DIR, keep=20)
         # 日志文件名包含启动时间
         log_filename = f"main_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
         log_path = os.path.join(LOGS_DIR, log_filename)
-        LOG_FILE = open(log_path, "a", encoding="utf-8")
 
-        # 重定向 stdout 和 stderr
-        sys.stdout = TeeOutput(sys.stdout, LOG_FILE)
-        sys.stderr = TeeOutput(sys.stderr, LOG_FILE)
+        mgr = _LogManager()
+        LOG_FILE = mgr.open(log_path)
+
+        # 重定向 stdout 和 stderr（两者通过同一 _LogManager 单例写入）
+        sys.stdout = TeeOutput(sys.stdout)
+        sys.stderr = TeeOutput(sys.stderr)
 
         print(f"[日志] 日志文件: {log_path}")
         return log_path
@@ -170,16 +245,30 @@ def _init_logging():
         return None
 
 
+def _cleanup_old_logs(log_dir, keep=20):
+    """清理历史日志文件，只保留最近的 keep 个"""
+    try:
+        log_files = [
+            os.path.join(log_dir, f)
+            for f in os.listdir(log_dir)
+            if f.startswith("main_") and f.endswith(".log")
+        ]
+        log_files.sort(key=os.path.getmtime, reverse=True)
+        for old_file in log_files[keep:]:
+            try:
+                os.remove(old_file)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def _close_logging():
     """关闭日志文件"""
     global LOG_FILE
-    if LOG_FILE:
-        try:
-            print("[日志] 日志文件已关闭")
-            LOG_FILE.close()
-        except Exception:
-            pass
-        LOG_FILE = None
+    mgr = _LogManager()
+    mgr.close()
+    LOG_FILE = None
 
 
 # ==================== 持久化存储 ====================
@@ -346,13 +435,14 @@ def _add_log(sid, target, message):
                 TASKS[sid]["results"][target]["logs"] = TASKS[sid]["results"][target]["logs"][-50:]
 
 
-def _new_task(prompt, platforms, agg_platform):
+def _new_task(prompt, platforms, agg_platform, platform_modes=None):
     sid = str(uuid.uuid4())[:8]
     output_dir = _next_search_dir(prompt)
     with TASKS_LOCK:
         TASKS[sid] = {
             "prompt": prompt,
             "platforms": platforms,
+            "platform_modes": platform_modes or {},
             "agg_platform": agg_platform,
             "results": {p: {"status": "pending", "content": None, "error": None, "logs": []} for p in platforms},
             "aggregate": {"status": "pending", "content": None, "error": None, "logs": []},
@@ -414,7 +504,7 @@ def _all_done(task):
 
 
 # ==================== 后台搜索线程 ====================
-def _run_search_thread(sid, prompt, platforms, agg_platform):
+def _run_search_thread(sid, prompt, platforms, agg_platform, platform_modes=None):
     """在独立线程中运行异步搜索（聚合由前端触发）"""
     from multi_search import run_multi_search
 
@@ -425,7 +515,7 @@ def _run_search_thread(sid, prompt, platforms, agg_platform):
     asyncio.set_event_loop(loop)
     try:
         _add_log(sid, "aggregate", "搜索开始，平台: {0}".format(', '.join(platforms)))
-        loop.run_until_complete(run_multi_search(prompt, platforms, on_result, search_id=sid))
+        loop.run_until_complete(run_multi_search(prompt, platforms, on_result, search_id=sid, platform_modes=platform_modes))
         _add_log(sid, "aggregate", "所有平台搜索完成，等待前端触发聚合")
         # 聚合由前端检测 all_done 后自动调用 startAggregate()，
         # 这样能带上用户可能编辑过的 prompt
@@ -439,7 +529,7 @@ def _run_search_thread(sid, prompt, platforms, agg_platform):
         loop.close()
 def _run_retry_thread(sid, platform, prompt, agg_platform):
     """重试单个平台的搜索"""
-    from multi_search import call_api_platform, call_web_platform, get_platform_type, apply_web_prompt_constraint
+    from multi_search import call_api_platform, call_web_platform, call_hybrid_platform, get_platform_type, apply_web_prompt_constraint
 
     def on_result(p, result):
         _update_result(sid, p, result)
@@ -447,13 +537,26 @@ def _run_retry_thread(sid, platform, prompt, agg_platform):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
+        # 读取用户最初选择的模式
+        task = _get_task(sid)
+        platform_modes = task.get("platform_modes", {}) if task else {}
+        user_mode = platform_modes.get(platform)
+
         p_type = get_platform_type(platform)
-        if p_type == "api":
+        if p_type == "hybrid":
+            if user_mode == "web":
+                # 用户选择 Web 模式，直接走 Web（不尝试 API）
+                web_prompt = apply_web_prompt_constraint(prompt)
+                loop.run_until_complete(call_web_platform(platform, web_prompt, on_result, search_id=sid, force_refresh=True))
+            else:
+                # 默认 API 模式（含 fallback）
+                loop.run_until_complete(call_hybrid_platform(platform, prompt, on_result, search_id=sid))
+        elif p_type == "api":
             loop.run_until_complete(call_api_platform(platform, prompt, on_result))
         else:
             # Web 平台：同样需要追加约束指令
             web_prompt = apply_web_prompt_constraint(prompt)
-            loop.run_until_complete(call_web_platform(platform, web_prompt, on_result, search_id=sid))
+            loop.run_until_complete(call_web_platform(platform, web_prompt, on_result, search_id=sid, force_refresh=True))
 
         # 重试完成后不自动触发聚合（用户可手动点"重新分析"）
     except Exception as e:
@@ -783,20 +886,46 @@ class SearchHandler(BaseHTTPRequestHandler):
             cfg = load_config()
             platforms = cfg.get("llm_platforms", {})
             result = {}
+            hybrid_platforms = []
+            api_only_platforms = []
+            web_only_platforms = []
+            # 隐藏列表：前端不显示但后端仍支持的平台
+            HIDDEN_PLATFORMS = {"MM"}
             for key, val in platforms.items():
+                if key in HIDDEN_PLATFORMS:
+                    continue
+                ptype = val.get("type", "web")
                 result[key] = {
                     "name": val.get("name", key),
-                    "type": val.get("type", "web")
+                    "type": ptype
                 }
-            defaults = cfg.get("search", {}).get("default_platforms", ["BO", "DS"])
-            agg = cfg.get("search", {}).get("agg_platform", "BO")
+                if ptype == "hybrid":
+                    hybrid_platforms.append(key)
+                elif ptype == "api":
+                    api_only_platforms.append(key)
+                elif ptype == "web":
+                    web_only_platforms.append(key)
+            defaults = [d for d in cfg.get("search", {}).get("default_platforms", ["DS", "KM", "GLM", "CD"]) if d not in HIDDEN_PLATFORMS]
+            # 默认模式：hybrid 默认 api，其他按自身类型
+            default_modes = {}
+            for d in defaults:
+                if d in result:
+                    default_modes[d] = "api" if result[d]["type"] == "hybrid" else result[d]["type"]
+            agg = cfg.get("search", {}).get("agg_platform", "DS")
             agg_model = cfg.get("llm_platforms", {}).get(agg, {}).get("api_config", {}).get("model", "")
             agg_name = cfg.get("llm_platforms", {}).get(agg, {}).get("name", agg)
-            # API key: return masked version for display
-            raw_key = cfg.get("llm_platforms", {}).get("BO", {}).get("api_config", {}).get("api_key", "")
+            # API key: 从第一个 hybrid 平台读取（所有 hybrid 平台共享同一个 key）
+            first_hybrid = hybrid_platforms[0] if hybrid_platforms else ""
+            raw_key = cfg.get("llm_platforms", {}).get(first_hybrid, {}).get("api_config", {}).get("api_key", "")
             masked_key = raw_key[:6] + "****" + raw_key[-4:] if len(raw_key) > 10 else ("****" if raw_key else "")
             kb_parent_url = cfg.get("knowledge_base", {}).get("parent_url", "")
-            self._send_json({"platforms": result, "defaults": defaults, "agg_platform": agg,
+            self._send_json({"platforms": result,
+                             "hybrid_platforms": hybrid_platforms,
+                             "api_only_platforms": api_only_platforms,
+                             "web_only_platforms": web_only_platforms,
+                             "defaults": defaults,
+                             "default_modes": default_modes,
+                             "agg_platform": agg,
                              "agg_model": agg_model, "agg_name": agg_name,
                              "default_agg_prompt": DEFAULT_AGG_PROMPT,
                              "api_key_masked": masked_key,
@@ -869,8 +998,9 @@ class SearchHandler(BaseHTTPRequestHandler):
         if self.path == "/api/search":
             prompt = data.get("prompt", "").strip()
             platforms = data.get("platforms", [])
+            platform_modes = data.get("platform_modes", {})
             cfg = load_config()
-            agg_platform = data.get("agg_platform") or cfg.get("search", {}).get("agg_platform", "BO")
+            agg_platform = data.get("agg_platform") or cfg.get("search", {}).get("agg_platform", "DS")
 
             if not prompt:
                 self._send_json({"error": "prompt is empty"}, 400)
@@ -879,10 +1009,10 @@ class SearchHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "no platform selected"}, 400)
                 return
 
-            sid = _new_task(prompt, platforms, agg_platform)
+            sid = _new_task(prompt, platforms, agg_platform, platform_modes)
             t = threading.Thread(
                 target=_run_search_thread,
-                args=(sid, prompt, platforms, agg_platform),
+                args=(sid, prompt, platforms, agg_platform, platform_modes),
                 daemon=True
             )
             t.start()
@@ -1012,8 +1142,10 @@ class SearchHandler(BaseHTTPRequestHandler):
                     "manual": True
                 }
                 # 重置聚合状态，允许重新聚合
-                # user_saved=True 标记：防止仍在运行的聚合线程返回后覆盖用户手动保存的内容
-                TASKS[sid]["aggregate"] = {"status": "pending", "content": None, "user_saved": True}
+                # 保留现有聚合内容，供增量检测使用；user_saved=True 防止运行中的聚合线程覆盖
+                existing_content = TASKS[sid]["aggregate"].get("content")
+                existing_logs = TASKS[sid]["aggregate"].get("logs", [])
+                TASKS[sid]["aggregate"] = {"status": "pending", "content": existing_content, "logs": existing_logs, "user_saved": True}
             self._send_json({"ok": True})
 
         elif self.path == "/api/save-apikey":
@@ -1025,23 +1157,23 @@ class SearchHandler(BaseHTTPRequestHandler):
                 print(f"[save-apikey] 收到新 API Key: {new_key[:8]}...{new_key[-4:]}", flush=True)
                 print(f"[save-apikey] CONFIG_FILE: {CONFIG_FILE}", flush=True)
                 cfg = load_config()
-                bo_cfg = cfg.get("llm_platforms", {}).get("BO", {})
-                if "api_config" not in bo_cfg:
-                    bo_cfg["api_config"] = {}
-                bo_cfg["api_config"]["api_key"] = new_key
-                cfg.setdefault("llm_platforms", {})["BO"] = bo_cfg
+                platforms = cfg.get("llm_platforms", {})
+                # 同步保存到所有 hybrid 平台的 api_config（所有 API 平台共享同一个 key）
+                saved_count = 0
+                for code, pcfg in platforms.items():
+                    if pcfg.get("type") in ("hybrid", "api"):
+                        if "api_config" not in pcfg:
+                            pcfg["api_config"] = {}
+                        pcfg["api_config"]["api_key"] = new_key
+                        saved_count += 1
                 with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                     json.dump(cfg, f, ensure_ascii=False, indent=2)
                     f.write("\n")
-                print(f"[save-apikey] 已保存到 {CONFIG_FILE}", flush=True)
+                print(f"[save-apikey] 已同步保存到 {saved_count} 个 hybrid 平台", flush=True)
                 # 清除 ConfigLoader 单例缓存，确保子模块重新加载配置
                 try:
                     import config_loader as _cl
-                    print(f"[save-apikey] config_loader 模块路径: {_cl.__file__}", flush=True)
-                    print(f"[save-apikey] config_loader 模块ID: {_cl.ConfigLoader._module_id}", flush=True)
-                    print(f"[save-apikey] ConfigLoader._instance: {_cl.ConfigLoader._instance}", flush=True)
                     _cl.ConfigLoader.clear_cache()
-                    print(f"[save-apikey] clear_cache 后 _instance: {_cl.ConfigLoader._instance}", flush=True)
                 except Exception as e:
                     print(f"[save-apikey] clear_cache 失败: {e}", flush=True)
                 self._send_json({"ok": True})
@@ -1382,6 +1514,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .chip.checked{background:rgba(102,126,234,.35);border-color:#667eea;color:#fff}
 .chip .dot{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.6}
 .chip.checked .dot{opacity:1;background:#667eea}
+.chip.mode-api{background:rgba(76,175,80,.12);border-color:rgba(76,175,80,.4);color:#a5d6a7}
+.chip.mode-api.checked{background:rgba(76,175,80,.3);color:#c8e6c9}
+.chip.mode-api .dot{background:#4caf50;opacity:1}
+.chip.mode-web{background:rgba(66,133,244,.12);border-color:rgba(66,133,244,.4);color:#90caf9}
+.chip.mode-web.checked{background:rgba(66,133,244,.3);color:#bbdefb}
+.chip.mode-web .dot{background:#4285f4;opacity:1}
 .apikey-row{display:flex;align-items:center;gap:8px;margin-bottom:4px}
 .apikey-input{flex:1;padding:7px 12px;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.15);border-radius:6px;color:#e0e0e0;font-size:13px;outline:none;font-family:monospace;transition:border .2s}
 .apikey-input:focus{border-color:#667eea}
@@ -1501,10 +1639,16 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
   <!-- 搜索卡片 -->
   <div class="card">
     <div class="card-body">
-      <div class="platform-row">
+      <div class="platform-row" style="align-items:center;flex-wrap:wrap;gap:4px 0;">
         <span class="platform-label">选择平台：</span>
-        <div id="platformChips"></div>
-        <span class="apikey-toggle-link" onclick="toggleApiKeyArea()">点我输入可用的API KEY</span>
+        <span style="font-size:12px;color:#a0b4cc;white-space:nowrap;margin-right:4px;">点击切换API/WEB:</span>
+        <div id="hybridPlatformChips" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></div>
+        <span style="font-size:12px;color:#a0b4cc;white-space:nowrap;margin-left:10px;margin-right:4px;">仅API:</span>
+        <div id="apiOnlyPlatformChips" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></div>
+        <span style="font-size:12px;color:#a0b4cc;white-space:nowrap;margin-left:10px;margin-right:4px;">仅WEB:</span>
+        <div id="webOnlyPlatformChips" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></div>
+        <span style="font-size:11px;color:#7a8a9c;margin-left:8px;white-space:nowrap;">(WEB模式可能会因平台页面变化而失效)</span>
+        <span class="apikey-toggle-link" onclick="toggleApiKeyArea()" style="margin-left:auto;">点我输入可用的API KEY</span>
       </div>
       <div id="apiKeyArea" class="apikey-area">
         <div class="apikey-row">
@@ -1513,7 +1657,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
           <button class="btn-sm apikey-save" id="apiKeySaveBtn" onclick="saveApiKey()" style="display:none">保存</button>
           <span id="apiKeyStatus" class="apikey-status"></span>
         </div>
-        <div class="apikey-hint">请输入 <a href="https://oneapi-comate.baidu-int.com/token" target="_blank">oneapi-comate.baidu-int.com/token</a> 页面提供的 API Key，确保可以正常调用百度OneAPI及聚合功能。</div>
+        <div class="apikey-hint">请输入 <a href="https://oneapi-comate.baidu-int.com/token" target="_blank">oneapi-comate.baidu-int.com/token</a> 页面提供的 API Key，用于调用 DeepSeek、Kimi、GLM、MiniMax、Claude 等 API 平台及聚合分析功能。</div>
       </div>
       <div class="prompt-editor-wrap">
         <div class="prompt-tab-bar">
@@ -1607,7 +1751,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 var platforms = {};
 var currentSearchId = null;
 var pollTimer = null;
-var aggPlatform = "BO";
+var aggPlatform = "DS";
 var aggModelName = "";
 var searchStartTime = 0;
 var POLL_TIMEOUT_MS = 1200000;  // 20分钟前端轮询超时（搜索+聚合可能较长）
@@ -1628,20 +1772,23 @@ function loadConfig() {
   xhr.open("GET", "/api/config", true);
   xhr.onload = function() {
     if (xhr.status !== 200) {
-      console.error("[重试] 请求失败:", xhr.status, xhr.responseText);
-      alert("重试失败: " + (xhr.status === 404 ? "任务已过期，请重新搜索" : xhr.responseText));
+      console.error("[配置] 请求失败:", xhr.status, xhr.responseText);
       return;
     }
     if (xhr.status === 200) {
       try {
         var data = JSON.parse(xhr.responseText);
         platforms = data.platforms || {};
-        aggPlatform = data.agg_platform || "BO";
+        aggPlatform = data.agg_platform || "DS";
         aggModelName = data.agg_model || "";
         DEFAULT_AGG_PROMPT = data.default_agg_prompt || "";
         var aggName = data.agg_name || aggPlatform;
         var defaults = data.defaults || [];
-        renderChips(defaults);
+        var hybridPlats = data.hybrid_platforms || [];
+        var apiOnlyPlats = data.api_only_platforms || [];
+        var webOnlyPlats = data.web_only_platforms || [];
+        var defaultModes = data.default_modes || {};
+        renderChips(hybridPlats, apiOnlyPlats, webOnlyPlats, defaults, defaultModes);
         // 显示聚合模型名称
         var tag = document.getElementById("aggModelTag");
         if (tag && aggModelName) tag.textContent = aggName + " / " + aggModelName;
@@ -1753,46 +1900,118 @@ function saveApiKey() {
   xhr.send(JSON.stringify({api_key: key}));
 }
 
-function renderChips(defaults) {
-  var container = document.getElementById("platformChips");
-  container.innerHTML = "";
-  var keys = Object.keys(platforms);
-  for (var i = 0; i < keys.length; i++) {
-    var key = keys[i];
+function renderHybridChip(key, info, checked, mode) {
+  var chip = document.createElement("label");
+  var cls = "chip";
+  if (checked) {
+    cls += " checked mode-" + mode;
+  }
+  chip.className = cls;
+  chip.setAttribute("data-key", key);
+  chip.setAttribute("data-mode", checked ? mode : "");
+  var dot = document.createElement("span");
+  dot.className = "dot";
+  var txt = document.createTextNode((info.name || key) + (checked ? (mode === "api" ? " [API]" : " [WEB]") : ""));
+  chip.appendChild(dot);
+  chip.appendChild(txt);
+  chip.onclick = function(e) {
+    if (e.target.tagName === "INPUT") return;
+    var currentMode = chip.getAttribute("data-mode") || "";
+    var isChecked = chip.classList.contains("checked");
+    if (!isChecked) {
+      chip.className = "chip checked mode-api";
+      chip.setAttribute("data-mode", "api");
+      txt.textContent = (info.name || key) + " [API]";
+    } else if (currentMode === "api") {
+      chip.className = "chip checked mode-web";
+      chip.setAttribute("data-mode", "web");
+      txt.textContent = (info.name || key) + " [WEB]";
+    } else {
+      chip.className = "chip";
+      chip.setAttribute("data-mode", "");
+      txt.textContent = info.name || key;
+    }
+  };
+  return chip;
+}
+
+function renderFixedChip(key, info, checked, mode) {
+  var chip = document.createElement("label");
+  var cls = "chip";
+  if (checked) {
+    cls += " checked mode-" + mode;
+  }
+  chip.className = cls;
+  chip.setAttribute("data-key", key);
+  chip.setAttribute("data-mode", checked ? mode : "");
+  var dot = document.createElement("span");
+  dot.className = "dot";
+  var txt = document.createTextNode(info.name || key);
+  chip.appendChild(dot);
+  chip.appendChild(txt);
+  chip.onclick = function(e) {
+    if (e.target.tagName === "INPUT") return;
+    var isChecked = chip.classList.contains("checked");
+    if (!isChecked) {
+      chip.className = "chip checked mode-" + mode;
+      chip.setAttribute("data-mode", mode);
+    } else {
+      chip.className = "chip";
+      chip.setAttribute("data-mode", "");
+    }
+  };
+  return chip;
+}
+
+function renderChips(hybridPlats, apiOnlyPlats, webOnlyPlats, defaults, defaultModes) {
+  var hybridContainer = document.getElementById("hybridPlatformChips");
+  var apiOnlyContainer = document.getElementById("apiOnlyPlatformChips");
+  var webOnlyContainer = document.getElementById("webOnlyPlatformChips");
+  hybridContainer.innerHTML = "";
+  apiOnlyContainer.innerHTML = "";
+  webOnlyContainer.innerHTML = "";
+  for (var i = 0; i < hybridPlats.length; i++) {
+    var key = hybridPlats[i];
     var info = platforms[key];
+    if (!info) continue;
     var checked = defaults.indexOf(key) >= 0;
-    var chip = document.createElement("label");
-    chip.className = "chip" + (checked ? " checked" : "");
-    chip.setAttribute("data-key", key);
-    var inp = document.createElement("input");
-    inp.type = "checkbox";
-    inp.checked = checked;
-    inp.onchange = (function(c, k) {
-      return function() {
-        if (this.checked) { c.className = "chip checked"; }
-        else { c.className = "chip"; }
-      };
-    })(chip, key);
-    var dot = document.createElement("span");
-    dot.className = "dot";
-    var txt = document.createTextNode(info.name || key);
-    chip.appendChild(inp);
-    chip.appendChild(dot);
-    chip.appendChild(txt);
-    container.appendChild(chip);
+    var mode = defaultModes[key] || "api";
+    hybridContainer.appendChild(renderHybridChip(key, info, checked, mode));
+  }
+  for (var i = 0; i < apiOnlyPlats.length; i++) {
+    var key = apiOnlyPlats[i];
+    var info = platforms[key];
+    if (!info) continue;
+    var checked = defaults.indexOf(key) >= 0;
+    apiOnlyContainer.appendChild(renderFixedChip(key, info, checked, "api"));
+  }
+  for (var i = 0; i < webOnlyPlats.length; i++) {
+    var key = webOnlyPlats[i];
+    var info = platforms[key];
+    if (!info) continue;
+    var checked = defaults.indexOf(key) >= 0;
+    webOnlyContainer.appendChild(renderFixedChip(key, info, checked, "web"));
   }
 }
 
 function getSelectedPlatforms() {
-  var chips = document.querySelectorAll("#platformChips .chip");
   var selected = [];
-  for (var i = 0; i < chips.length; i++) {
-    var inp = chips[i].querySelector("input");
-    if (inp && inp.checked) {
-      selected.push(chips[i].getAttribute("data-key"));
+  var modes = {};
+  var allContainers = ["hybridPlatformChips", "apiOnlyPlatformChips", "webOnlyPlatformChips"];
+  for (var c = 0; c < allContainers.length; c++) {
+    var container = document.getElementById(allContainers[c]);
+    if (!container) continue;
+    var chips = container.querySelectorAll(".chip");
+    for (var i = 0; i < chips.length; i++) {
+      if (chips[i].classList.contains("checked")) {
+        var key = chips[i].getAttribute("data-key");
+        var mode = chips[i].getAttribute("data-mode") || "";
+        selected.push(key);
+        modes[key] = mode;
+      }
     }
   }
-  return selected;
+  return { platforms: selected, modes: modes };
 }
 
 function switchPromptTab(tab) {
@@ -1819,7 +2038,9 @@ function switchPromptTab(tab) {
 function startSearch() {
   var prompt = document.getElementById("prompt").value.trim();
   if (!prompt) { alert("请输入问题"); return; }
-  var selected = getSelectedPlatforms();
+  var selData = getSelectedPlatforms();
+  var selected = selData.platforms;
+  var platformModes = selData.modes;
   if (selected.length === 0) { alert("请选择至少一个平台"); return; }
 
   // 清空旧结果
@@ -1876,6 +2097,7 @@ function startSearch() {
   xhr.send(JSON.stringify({
     prompt: prompt,
     platforms: selected,
+    platform_modes: platformModes,
     agg_platform: aggPlatform
   }));
 }
@@ -1927,9 +2149,13 @@ function updateResultCard(key, result) {
   if (status === "done") {
     var elapsedTag = result.elapsed ? ' <span style="font-size:11px;color:#8f8;opacity:0.8">(' + result.elapsed + '秒)</span>' : '';
     var manualTag = result.manual ? ' <span style="font-size:10px;color:#ff8;opacity:0.7">[手动]</span>' : '';
+    var actualMode = result.mode || (info.type === "web" ? "web" : "api");
+    var badgeStyle = actualMode === "web"
+        ? 'style="background:rgba(66,133,244,.3);color:#8af"'
+        : 'style="background:rgba(40,167,69,.3);color:#5cb85c"';
     badge.textContent = "完成";
     card.querySelector(".r-header").innerHTML = (info.name || key) + elapsedTag + manualTag +
-      '<span class="r-badge">完成</span>' +
+      '<span class="r-badge" ' + badgeStyle + '>完成</span>' +
       '<span class="r-actions" id="actions-' + key + '">' +
       expandBtn +
       '<button class="btn-sm" onclick="copyPlatformResult(\\x27' + key + '\\x27, this)">复制</button>' +
@@ -2039,8 +2265,12 @@ function pollResults() {
             } else if (hasError) {
               // 有平台失败，不自动触发聚合，提示用户手动操作
               setStatus("部分平台未能获取响应，可手动启动聚合分析");
+              // 搜索阶段已完成（无论成功/失败），恢复搜索按钮，允许用户开始新一轮搜索
+              document.getElementById("searchBtn").disabled = false;
             } else {
               setStatus("所有平台已完成，自动启动聚合...");
+              // 搜索阶段已完成，恢复搜索按钮
+              document.getElementById("searchBtn").disabled = false;
               // 自动触发聚合（若已启动则不重复）
               if (aggStartTime === 0) startAggregate();
             }
@@ -2862,7 +3092,7 @@ if __name__ == "__main__":
     # PyInstaller frozen 环境下子进程入口支持
     # 当命令行参数以 --DS/--DB/--KM/--QW 开头时，调用 llmchat_final
     if _IS_FROZEN and len(sys.argv) > 1 and sys.argv[1].startswith("--"):
-        platform_flags = {"--DS", "--DB", "--KM", "--QW", "--GPT", "--GM", "--CD"}
+        platform_flags = {"--DS", "--DB", "--KM", "--QW", "--GPT", "--GM", "--CD", "--GLM", "--MM"}
         if sys.argv[1] in platform_flags:
             # 设置 llmchat_final 需要的环境
             os.environ["PROJECT_ROOT"] = BASE_DIR

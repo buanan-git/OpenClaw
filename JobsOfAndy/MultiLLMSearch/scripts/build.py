@@ -153,7 +153,13 @@ EXCLUDED_MODULES = [
 
 def log(msg, level="INFO"):
     ts = datetime.now().strftime("%H:%M:%S")
-    print(f"[{ts}] [{level}] {msg}", flush=True)
+    output = f"[{ts}] [{level}] {msg}"
+    try:
+        print(output, flush=True)
+    except UnicodeEncodeError:
+        # Windows控制台编码问题处理
+        safe_output = output.encode('utf-8', errors='replace').decode('utf-8', errors='replace')
+        print(safe_output, flush=True)
 
 
 def terminate_process(process_name, timeout=5):
@@ -509,11 +515,11 @@ def prepare_build_dir():
                 try:
                     original = dst_file.read_text(encoding="utf-8")
                     header = (
-                        f"# ⚠️ AUTO-GENERATED — 勿直接修改！\n"
+                        f"# [WARN] AUTO-GENERATED — 勿直接修改！\n"
                         f"# 源头: {src.relative_to(PROJECT_DIR.parent) if src.is_relative_to(PROJECT_DIR.parent) else src}\n"
                         f"# 运行 python scripts/build.py 后自动同步\n"
                     )
-                    if not original.startswith("# ⚠️ AUTO-GENERATED"):
+                    if not original.startswith("# [WARN] AUTO-GENERATED"):
                         dst_file.write_text(header + original, encoding="utf-8")
                 except Exception:
                     pass  # 注入失败不影响打包
@@ -530,11 +536,11 @@ def prepare_build_dir():
             try:
                 original = dst_file.read_text(encoding="utf-8")
                 header = (
-                    f"# ⚠️ AUTO-GENERATED — 勿直接修改！\n"
+                    f"# [WARN] AUTO-GENERATED — 勿直接修改！\n"
                     f"# 源头: {src_path.relative_to(PROJECT_DIR.parent) if src_path.is_relative_to(PROJECT_DIR.parent) else src_path}\n"
                     f"# 运行 python scripts/build.py 后自动同步\n"
                 )
-                if not original.startswith("# ⚠️ AUTO-GENERATED"):
+                if not original.startswith("# [WARN] AUTO-GENERATED"):
                     dst_file.write_text(header + original, encoding="utf-8")
             except Exception:
                 pass
@@ -923,7 +929,7 @@ def export_mac_source():
     log(f"  下一步:")
     log(f"    1. 将 {mac_dir.name}/ 复制到 Mac")
     log(f"    2. Mac 终端: cd {mac_dir.name} && chmod +x build_mac.sh && ./build_mac.sh")
-    log(f"  ⚠️  复制到 Mac 后需重新运行 build_mac.sh 才能生效！")
+    log(f"  [WARN] 复制到 Mac 后需重新运行 build_mac.sh 才能生效！")
 
     return mac_dir
 

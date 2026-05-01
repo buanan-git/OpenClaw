@@ -1703,6 +1703,84 @@ async def get_selector_for_element_safe(page, element):
     except:
         return "body"
 
+def _integrate_tables_into_weekly_work(parsed, tables_md):
+    """将表格 markdown 整合到对应 KR 的 weekly_work 中，替换零散行"""
+    if not tables_md or not parsed:
+        return
+
+    for table_md in tables_md:
+        lines = [l for l in table_md.strip().split('\n') if l.strip()]
+        # 分离表头和数据行（跳过分隔符）
+        content_lines = [l for l in lines if not l.startswith('| ---') and not l.startswith('|-')]
+        if len(content_lines) < 2:
+            continue
+
+        # 第一行数据
+        first_data_line = content_lines[1] if len(content_lines) > 1 else content_lines[0]
+        cells = [c.strip() for c in first_data_line.split('|')[1:-1]]
+        if not cells:
+            continue
+        first_cell = cells[0]
+        if not first_cell:
+            continue
+
+        # 查找匹配的 KR
+        matched_kr = None
+        matched_idx = None
+        for o in parsed.get('part2_okr_structure', []):
+            for kr in o.get('key_results', []):
+                ww = kr.get('weekly_work', [])
+                for i, item in enumerate(ww):
+                    if first_cell in item:
+                        matched_kr = kr
+                        matched_idx = i
+                        break
+                if matched_kr:
+                    break
+            if matched_kr:
+                break
+
+        if not matched_kr or matched_idx is None:
+            continue
+
+        ww = matched_kr['weekly_work']
+
+        # 收集表格中所有单元格文本（长度>=3）
+        table_texts = set()
+        for line in content_lines:
+            for cell in line.split('|')[1:-1]:
+                t = cell.strip()
+                if len(t) >= 3:
+                    table_texts.add(t)
+
+        if not table_texts:
+            continue
+
+        def _is_table_row(item):
+            item = item.strip()
+            if item in table_texts:
+                return True
+            for t in table_texts:
+                if len(item) >= 4 and len(t) >= 4:
+                    if item in t or t in item:
+                        return True
+                elif item == t:
+                    return True
+            return False
+
+        # 从 matched_idx 向前扩展
+        start = matched_idx
+        while start > 0 and _is_table_row(ww[start - 1]):
+            start -= 1
+
+        # 从 matched_idx 向后扩展
+        end = matched_idx
+        while end < len(ww) - 1 and _is_table_row(ww[end + 1]):
+            end += 1
+
+        # 替换为完整 markdown 表格
+        matched_kr['weekly_work'] = ww[:start] + [table_md] + ww[end + 1:]
+
 async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, history_manager=None):
     """
     V10单个人员抓取（优化版：只提取主要内容区域）
@@ -1818,7 +1896,7 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
 
 
         iprint("  提取主要内容...", end=" ")
-        # 暂时恢复简单的 innerText 提取
+        # 提取纯文本内容
         if main_content_selector != "body":
             full_text = await page.evaluate('''
                 (selector) => {
@@ -1831,9 +1909,74 @@ async def fetch_single_staff_v10(page, staff_id, date, desc, index=0, total=0, h
             ''', main_content_selector)
         else:
             full_text = await page.evaluate('() => document.body.innerText')
+
+        # 提取表格并转换为 Markdown 格式
+        iprint("  检查表格...", end=" ")
+        tables_md = []
+        try:
+            tables_md = await page.evaluate('''
+                (selector) => {
+                    const container = document.querySelector(selector) || document.body;
+                    const tables = container.querySelectorAll('table');
+                    const results = [];
+                    tables.forEach(table => {
+                        const rows = [];
+                        let maxCols = 0;
+                        // 收集所有行数据并计算最大列数
+                        const trs = table.querySelectorAll('tr');
+                        trs.forEach(tr => {
+                            const cells = [];
+                            tr.querySelectorAll('th, td').forEach(cell => {
+                                let text = cell.innerText || '';
+                                text = text.replace(/\\|/g, '\\|').replace(/\\n/g, ' ').trim();
+                                cells.push(text);
+                            });
+                            if (cells.length > 0) {
+                                rows.push(cells);
+                                if (cells.length > maxCols) maxCols = cells.length;
+                            }
+                        });
+                        if (rows.length === 0) return;
+                        // 补齐每行的列数
+                        rows.forEach(r => {
+                            while (r.length < maxCols) r.push('');
+                        });
+                        // 构建 markdown
+                        const mdRows = rows.map(r => '| ' + r.join(' | ') + ' |');
+                        const separator = '|' + Array(maxCols).fill(' --- ').join('|') + '|';
+                        // 判断第一行是否为表头：如果 table 有 thead 或者第一行包含 th，则视为有表头
+                        const hasThead = table.querySelector('thead') !== null;
+                        const firstRowHasTh = trs.length > 0 && trs[0].querySelector('th') !== null;
+                        let mdLines = [];
+                        if (hasThead || firstRowHasTh) {
+                            mdLines.push(mdRows[0]);
+                            mdLines.push(separator);
+                            mdRows.slice(1).forEach(l => mdLines.push(l));
+                        } else {
+                            mdLines.push(mdRows[0]);
+                            mdLines.push(separator);
+                            mdRows.slice(1).forEach(l => mdLines.push(l));
+                        }
+                        results.push(mdLines.join('\\n'));
+                    });
+                    return results;
+                }
+            ''', main_content_selector)
+            if tables_md and len(tables_md) > 0:
+                iprint(f"发现 {len(tables_md)} 个表格")
+            else:
+                iprint("无表格")
+        except Exception as table_err:
+            dprint(f"表格提取失败: {table_err}")
+            tables_md = []
         
         iprint("  解析三部分结构...", end=" ")
         parsed = parse_weekly_report_structure_v10(full_text)
+
+        # 将表格 markdown 整合到对应 KR 的 weekly_work 中
+        if tables_md:
+            _integrate_tables_into_weekly_work(parsed, tables_md)
+
         employee_name = parsed.get('employee_name') or staff_id
         iprint(f"姓名:{employee_name}, 工作总结:{len(parsed['part1_work_summary'])}条, O数量:{len(parsed['part2_okr_structure'])}")
 
@@ -1934,6 +2077,17 @@ def integrate_weekly_reports_v10():
                     report = json.load(f)
                     staff_id = report.get('id')
                     if staff_id:
+                        # 如果存在 tables_markdown，整合到对应 KR 的 weekly_work
+                        content = report.get('content', {})
+                        tables_md = content.get('tables_markdown', [])
+                        if tables_md:
+                            parsed = {
+                                'part2_okr_structure': content.get('part2_okr_structure', [])
+                            }
+                            _integrate_tables_into_weekly_work(parsed, tables_md)
+                            content['part2_okr_structure'] = parsed['part2_okr_structure']
+                            # 清理已整合的 tables_markdown
+                            del content['tables_markdown']
                         reports_dict[staff_id] = report
                     else:
                         iprint(f"  警告: 文件 {file} 缺少ID字段")
@@ -2120,12 +2274,12 @@ def generate_team_weekly_v10(reports):
             
             part1 = content.get('part1_work_summary', [])
             all_part1.extend(part1)
-            
+
             metrics = content.get('part3_metrics', {})
             for key in all_metrics.keys():
                 if key in metrics:
                     all_metrics[key].extend(metrics[key])
-            
+
             # 收集本周工作（按基准员工的O和KR结构进行映射）
             okr_structure = content.get('part2_okr_structure', [])
             
@@ -2156,12 +2310,12 @@ def generate_team_weekly_v10(reports):
             
             part1 = content.get('part1_work_summary', [])
             all_part1.extend(part1)
-            
+
             metrics = content.get('part3_metrics', {})
             for key in all_metrics.keys():
                 if key in metrics:
                     all_metrics[key].extend(metrics[key])
-            
+
             okr_structure = content.get('part2_okr_structure', [])
             for o in okr_structure:
                 o_id = o.get('id', '')
@@ -2344,14 +2498,27 @@ def generate_team_weekly_markdown_v10(team_report):
                     display_count = min(200, len(weekly_work))
                     if len(weekly_work) > 200:
                         lines.append(f"*（该KR共有{len(weekly_work)}条工作项，显示前{display_count}条）*")
-                    
+
                     for work in weekly_work[:display_count]:
                         work_norm = normalize_text(work)
+                        # 检测是否包含 markdown 表格（有换行且包含表格分隔符模式）
+                        is_md_table = '\n' in work and '| --- |' in work
                         if work_norm not in seen_work_items_part2:
-                            lines.append(f"- {work}")
+                            if is_md_table:
+                                # markdown 表格不加列表前缀，前后留空行
+                                lines.append("")
+                                lines.append(work)
+                                lines.append("")
+                            else:
+                                lines.append(f"- {work}")
                             seen_work_items_part2.add(work_norm)
                         else:
-                            lines.append(f"- {work} (重复)")
+                            if is_md_table:
+                                lines.append("")
+                                lines.append(work)
+                                lines.append("")
+                            else:
+                                lines.append(f"- {work} (重复)")
                     lines.append("")
                 else:
                     lines.append("*本周无工作记录*")

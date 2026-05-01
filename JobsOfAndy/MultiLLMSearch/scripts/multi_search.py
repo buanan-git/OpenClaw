@@ -3,13 +3,15 @@
 multi_search.py — 多平台并发搜索核心逻辑
 
 支持：
-- API 平台（BO）：直接调用 llmapi_v10.UnifiedAPIClient，天然并发
-- Web 平台（DS/DB/KM/QW/GPT/GM/CD）：各自独立 Chrome 实例，asyncio.gather 并发
+- API 平台（hybrid）：直接调用 llmapi_v10.UnifiedAPIClient，天然并发
+- Web 平台（DB/QW/GPT/GM）：各自独立 Chrome 实例，asyncio.gather 并发
+- Hybrid 平台（DS/KM/GLM/MM/CD）：优先 API，失败 fallback 到 Web
   - 通过 LLMCHAT_STATE_FILE / LLMCHAT_DATA_DIR 环境变量实现进程隔离
 """
 
 import asyncio
 import os
+import subprocess
 import sys
 import time
 import signal
@@ -71,7 +73,9 @@ def stop_platform_process(search_id: str, platform: str) -> bool:
     if pid:
         try:
             if sys.platform == "win32":
-                subprocess.run(f'taskkill /F /PID {pid}', shell=True, capture_output=True, timeout=5)
+                # shell=False + 列表传参 + CREATE_NO_WINDOW，避免弹出 cmd.exe 窗口
+                subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True, timeout=5,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
             else:
                 os.kill(pid, signal.SIGTERM)
             print(f"[{platform}] 已终止进程 PID={pid}")
@@ -122,7 +126,8 @@ async def call_api_platform(platform: str, prompt: str, on_result: Callable):
 
 async def call_web_platform(platform: str, prompt: str, on_result: Callable,
                             stagger_delay: float = 0, _auto_retry: bool = True,
-                            search_id: str = None):
+                            search_id: str = None, timeout: int = None,
+                            force_refresh: bool = False):
     """调用 Web 类型平台（独立 Chrome 实例）
 
     Args:
@@ -132,6 +137,8 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
         stagger_delay: 错开启动延迟（秒），避免多个浏览器同时启动
         _auto_retry: 内部参数，复制按钮失败时是否自动重试（仅限1次）
         search_id: 搜索任务 ID（用于停止功能）
+        timeout: 自定义超时（秒），None 时从配置读取
+        force_refresh: 强制刷新页面（用户手动重试时使用）
     """
     start_ts = time.time()
     # 日志：启动状态
@@ -162,6 +169,32 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
     # 确保 chrome_data 目录存在（不存在时 Chrome 静默失败不绑端口）
     os.makedirs(data_dir, exist_ok=True)
 
+    # 判断是否需要刷新页面：
+    #   1. 用户手动重试（force_refresh=True）→ 刷新
+    #   2. 首次搜索（状态文件无 last_search_time）→ 刷新
+    #   3. 距上次搜索超过 60 分钟 → 刷新
+    #   否则 → 不刷新（保留对话上下文）
+    REFRESH_INTERVAL = 3600  # 60 分钟
+    need_refresh = force_refresh  # 强制刷新优先
+    if not need_refresh:
+        try:
+            if os.path.exists(state_file):
+                with open(state_file, "r", encoding="utf-8") as f:
+                    state_data = json.load(f)
+                last_search_time = state_data.get("last_search_time", 0)
+                if last_search_time and (time.time() - last_search_time) < REFRESH_INTERVAL:
+                    need_refresh = False
+                    print(f"[{platform}] 距上次搜索 {int(time.time() - last_search_time)}s，无需刷新页面")
+                else:
+                    need_refresh = True
+            else:
+                need_refresh = True
+        except Exception:
+            need_refresh = True
+    if need_refresh:
+        reason = "用户手动重试" if force_refresh else "首次搜索或间隔超过60分钟"
+        print(f"[{platform}] {reason}，将刷新页面")
+
     # 设置环境变量，让 llmchat_final 使用平台专属路径
     env_backup = {}
     for k, v in [("LLMCHAT_STATE_FILE", state_file), ("LLMCHAT_DATA_DIR", data_dir)]:
@@ -171,7 +204,10 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
     try:
         # llmchat_final 依赖全局变量，在并发调用时需要独立进程；
         # 此处简化为子进程调用避免全局状态冲突
-        result = await _call_web_platform_subprocess(platform, prompt, state_file, data_dir, search_id)
+        result = await _call_web_platform_subprocess(
+            platform, prompt, state_file, data_dir, search_id,
+            timeout=timeout,
+            extra_args=["--refresh-page"] if need_refresh else None)
         elapsed = round(time.time() - start_ts, 1)
         result["started_at"] = start_ts
         result["finished_at"] = time.time()
@@ -184,7 +220,12 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
             print(f"[{platform}] 复制按钮定位失败，自动重试（仅1次）...")
             on_result(platform, {"status": "running", "content": None, "error": "复制按钮失败，自动重试中...",
                                  "started_at": start_ts})
-            result = await _call_web_platform_subprocess(platform, prompt, state_file, data_dir, search_id)
+            # 重试策略：保留状态文件复用已有浏览器，传递 --refresh-page 强制刷新页面
+            # 避免复用异常 session 后的页面（模态框/加载状态等），同时避免重启 Chrome 进程
+            print(f"[{platform}] 重试模式：复用已有浏览器，强制刷新页面...")
+            result = await _call_web_platform_subprocess(
+                platform, prompt, state_file, data_dir, search_id,
+                timeout=timeout, extra_args=["--refresh-page"])
             elapsed = round(time.time() - start_ts, 1)
             result["started_at"] = start_ts
             result["finished_at"] = time.time()
@@ -218,11 +259,47 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        # 更新 last_search_time（无论成功/失败都记录，供下次判断）
+        try:
+            state_data = {}
+            if os.path.exists(state_file):
+                with open(state_file, "r", encoding="utf-8") as f:
+                    state_data = json.load(f)
+            state_data["last_search_time"] = time.time()
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump(state_data, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[{platform}] 更新 last_search_time 失败: {e}")
+
+
+class _StderrCollector:
+    """实时收集子进程 stderr，同时通过 print() 写入主进程日志（准实时）"""
+    def __init__(self, platform):
+        self.platform = platform
+        self.lines = []
+
+    async def read_stream(self, stream):
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip("\n\r")
+                if text:
+                    self.lines.append(text)
+                    print(f"[{self.platform} stderr] {text}")
+        except Exception:
+            pass
+
+    def get_output(self):
+        return "\n".join(self.lines)
 
 
 async def _call_web_platform_subprocess(platform: str, prompt: str,
                                          state_file: str, data_dir: str,
-                                         search_id: str = None) -> dict:
+                                         search_id: str = None,
+                                         timeout: int = None,
+                                         extra_args: list = None) -> dict:
     """通过子进程调用 llmchat_final，避免全局状态冲突
 
     Args:
@@ -231,6 +308,8 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
         state_file: 状态文件路径
         data_dir: Chrome 数据目录
         search_id: 搜索任务 ID（用于停止功能）
+        timeout: 自定义超时（秒），None 时从配置读取
+        extra_args: 额外命令行参数列表（如 ["--refresh-page"]）
     """
     # 查找 llmchat_final.py：
     #   开发环境: libs/tokenless/llmchat_final.py
@@ -273,9 +352,12 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
         if key.startswith(('DYLD_', '_MEIPASS', 'LD_LIBRARY')):
             del env[key]
 
-    # 读取平台专属超时（优先 llm_platforms.XX.timeout → llm_chat.timeout → 360）
-    plat_cfg = config.get_platform_config(platform) or {}
-    plat_timeout = plat_cfg.get("timeout") or config.config.get("llm_chat", {}).get("timeout", 360)
+    # 读取平台专属超时：传入参数 > 配置 > 默认 360
+    if timeout is not None and timeout > 0:
+        plat_timeout = timeout
+    else:
+        plat_cfg = config.get_platform_config(platform) or {}
+        plat_timeout = plat_cfg.get("timeout") or config.config.get("llm_chat", {}).get("timeout", 360)
 
     # Frozen 环境: 使用 EXE 本身作为入口，main.py 会检测参数并调用 llmchat_final
     # 开发环境: 使用 Python 解释器 + 脚本路径
@@ -293,18 +375,27 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
             "--timeout", str(plat_timeout)
         ]
 
+    # 追加额外参数（如 --refresh-page）
+    if extra_args:
+        cmd.extend(extra_args)
+
     print(f"[{platform}] 启动子进程: {' '.join(cmd[:2])} --{platform} --data ... --timeout {plat_timeout}")
     print(f"[{platform}] 状态文件: {state_file}")
     print(f"[{platform}] 数据目录: {data_dir}")
 
     start_time = asyncio.get_event_loop().time()
     try:
+        # Windows: 禁止子进程弹出控制台窗口（避免多个平台同时启动时闪现黑窗）
+        proc_kwargs = {}
+        if sys.platform == "win32":
+            proc_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,  # 关闭 stdin，避免 "按回车退出" 阻塞
-            env=env
+            env=env,
+            **proc_kwargs
         )
 
         # 存储进程引用（用于停止功能）
@@ -313,46 +404,36 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
             with RUNNING_PROCESSES_LOCK:
                 RUNNING_PROCESSES[key] = {"proc": proc, "pid": proc.pid}
 
-        # 外层 asyncio 超时 = 平台超时 + 60秒缓冲（留给子进程启动/关闭）
+        # ===== 流式读取：stderr 实时转发到主进程日志，stdout 累积用于提取结果 =====
+        stderr_collector = _StderrCollector(platform)
+        stdout_task = asyncio.create_task(proc.stdout.read())
+        stderr_task = asyncio.create_task(stderr_collector.read_stream(proc.stderr))
+
         outer_timeout = plat_timeout + 60
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=outer_timeout)
+            stdout = await asyncio.wait_for(stdout_task, timeout=outer_timeout)
+            # stdout 完成后，给 stderr 一小段时间收尾
+            try:
+                await asyncio.wait_for(stderr_task, timeout=5)
+            except asyncio.TimeoutError:
+                stderr_task.cancel()
         except asyncio.TimeoutError:
             elapsed = asyncio.get_event_loop().time() - start_time
-            # 超时：先尝试读取已有的 stderr，再杀进程
             print(f"[{platform}] 子进程超时({outer_timeout}秒)，已运行 {elapsed:.1f}秒，正在终止...")
+            stdout_task.cancel()
+            stderr_task.cancel()
             try:
                 proc.kill()
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=5)
-                err_output = stderr.decode("utf-8", errors="replace").strip() if stderr else ""
-                if err_output:
-                    for line in err_output.splitlines()[-15:]:
-                        print(f"[{platform} stderr] {line}")
-                err_hint = f"\n最后日志: {err_output[-500:]}" if err_output else ""
-            except Exception as kill_err:
-                err_hint = f"\n终止进程异常: {kill_err}"
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except Exception:
+                pass
+            err_output = stderr_collector.get_output()
+            err_hint = f"\n最后日志: {err_output[-500:]}" if err_output else ""
             return {"status": "error", "error": f"调用超时（{outer_timeout}秒）{err_hint}"}
 
         elapsed = asyncio.get_event_loop().time() - start_time
         output = stdout.decode("utf-8", errors="replace")
-        err_output = stderr.decode("utf-8", errors="replace").strip()
-
-        # 转发子进程的关键日志到主进程终端
-        # 策略：
-        #   1. [性能] / [性能汇总] 行：全量转发，不受行数限制（用于性能分析）
-        #   2. 其余行：转发末尾 80 行（保留调试上下文）
-        if err_output:
-            all_lines = err_output.splitlines()
-            perf_lines = [l for l in all_lines if '[性能]' in l or '[性能汇总]' in l]
-            tail_lines = all_lines[-80:]
-            # 先打印所有性能行（去重，避免和 tail_lines 重复）
-            tail_set = set(tail_lines)
-            for line in perf_lines:
-                if line not in tail_set:
-                    print(f"[{platform} stderr] {line}")
-            # 再打印末尾 80 行（含末尾的性能行）
-            for line in tail_lines:
-                print(f"[{platform} stderr] {line}")
+        err_output = stderr_collector.get_output()
 
         print(f"[{platform}] 子进程结束, exit_code={proc.returncode}, 耗时={elapsed:.1f}s, stdout={len(output)}字符")
 
@@ -407,20 +488,81 @@ def _extract_result_from_output(output: str) -> Optional[str]:
     return None
 
 
-async def run_multi_search(prompt: str, platforms: list, on_result: Callable, search_id: str = None):
+async def call_hybrid_platform(platform: str, prompt: str, on_result: Callable,
+                                stagger_delay: float = 0, search_id: str = None):
+    """Hybrid 平台：优先使用 API 模式，API 失败时 fallback 到 Web 模式
+
+    工作流程：
+    1. 先尝试 API 模式（使用原始 prompt，API 不存在模式切换问题）
+    2. 如果 API 返回 done，直接结束
+    3. 如果 API 返回 error，重置状态为 running 并 fallback 到 Web 模式
+    4. Web 模式使用追加约束指令的 prompt，且超时重新计算（避免 API 耗时挤占 Web 时间）
+
+    Args:
+        platform: 平台代码（如 "DS", "KM"）
+        prompt: 用户原始输入
+        on_result: 结果回调
+        stagger_delay: Web fallback 时的错开启动延迟
+        search_id: 搜索任务 ID（用于停止功能）
     """
-    并发搜索入口（带错开启动）
+    # 总超时：取平台配置或默认 480s
+    plat_cfg = config.get_platform_config(platform) or {}
+    total_timeout = plat_cfg.get("timeout") or config.config.get("llm_chat", {}).get("timeout", 480)
+
+    # 第1步：尝试 API 模式
+    api_start = time.time()
+    api_success = False
+    api_result = None
+
+    def _api_callback(p, r):
+        nonlocal api_success, api_result
+        api_result = r
+        if r.get("status") == "done":
+            api_success = True
+        on_result(p, r)
+
+    await call_api_platform(platform, prompt, _api_callback)
+
+    if api_success:
+        print(f"[{platform}] API 模式成功，无需 fallback")
+        return
+
+    # API 失败，计算 Web 可用时间（重新计时，避免 API 耗时挤占）
+    api_elapsed = time.time() - api_start
+    web_timeout = max(60, int(total_timeout - api_elapsed))  # 最少给 60s
+    print(f"[{platform}] API 模式失败（耗时 {api_elapsed:.1f}s），fallback 到 Web 模式，Web 可用时间: {web_timeout}s")
+
+    # 重置状态为 running，避免 UI 卡在 error 状态
+    on_result(platform, {"status": "running", "content": None, "error": None,
+                         "message": f"API 失败（{api_elapsed:.0f}s），正在尝试 Web 模式（剩余 {web_timeout}s）..."})
+
+    web_prompt = apply_web_prompt_constraint(prompt)
+
+    # 包装 on_result，在 Web fallback 成功时标记 mode=web
+    def _web_on_result(p, r):
+        if r.get("status") == "done":
+            r = dict(r)
+            r["mode"] = "web"
+        on_result(p, r)
+
+    await call_web_platform(platform, web_prompt, _web_on_result,
+                            stagger_delay=stagger_delay, search_id=search_id,
+                            timeout=web_timeout)
+
+
+async def run_multi_search(prompt: str, platforms: list, on_result: Callable, search_id: str = None, platform_modes: dict = None):
+    """
+    并发搜索入口（带错开启动，支持用户选择 API/WEB 模式）
 
     Args:
         prompt: 用户输入的问题
-        platforms: 平台列表，如 ["BO", "DS", "KM"]
+        platforms: 平台列表，如 ["DS", "KM", "DB"]
         on_result: 回调函数 on_result(platform, result_dict)
                    result_dict: {"status": "done"|"error", "content": str, "error": str}
         search_id: 搜索任务 ID（用于停止功能）
+        platform_modes: 用户选择的模式映射，如 {"DS": "api", "CD": "web"}
     """
-    # 分离 API 平台和 Web 平台
-    api_platforms = [p for p in platforms if get_platform_type(p) == "api"]
-    web_platforms = [p for p in platforms if get_platform_type(p) != "api"]
+    platform_modes = platform_modes or {}
 
     # Web 平台 prompt 在开头追加约束指令（防止切换到文档生成等特殊模式）
     web_prompt = apply_web_prompt_constraint(prompt)
@@ -428,22 +570,40 @@ async def run_multi_search(prompt: str, platforms: list, on_result: Callable, se
         print(f"[搜索] Web 平台 prompt 已在开头追加约束指令")
 
     tasks = []
+    stagger_idx = 0
+    STAGGER_INTERVAL = 0.5
 
-    # API 平台使用原始 prompt（API 不存在模式切换问题）
-    for p in api_platforms:
-        tasks.append(call_api_platform(p, prompt, on_result))
+    for p in platforms:
+        p_type = get_platform_type(p)
+        user_mode = platform_modes.get(p)
+        stagger_delay = stagger_idx * STAGGER_INTERVAL
 
-    # Web 平台使用追加后缀的 prompt，并错开启动
-    STAGGER_INTERVAL = 1.0
-    for idx, p in enumerate(web_platforms):
-        stagger_delay = idx * STAGGER_INTERVAL
-        tasks.append(call_web_platform(p, web_prompt, on_result, stagger_delay=stagger_delay, search_id=search_id))
+        if p_type == "hybrid":
+            if user_mode == "web":
+                # 用户选择 Web 模式，直接走 Web（不尝试 API）
+                print(f"[搜索] {p} 用户选择 WEB 模式，直接调用 Web")
+                tasks.append(call_web_platform(p, web_prompt, on_result,
+                                               stagger_delay=stagger_delay, search_id=search_id))
+            else:
+                # 默认 API 模式（含 fallback Web）
+                tasks.append(call_hybrid_platform(p, prompt, on_result,
+                                                  stagger_delay=stagger_delay, search_id=search_id))
+        elif p_type == "api":
+            tasks.append(call_api_platform(p, prompt, on_result))
+        else:
+            # Web-only 平台
+            tasks.append(call_web_platform(p, web_prompt, on_result,
+                                           stagger_delay=stagger_delay, search_id=search_id))
+
+        # 只有 Web 类调用需要错开（API 调用很快，不需要错开）
+        if p_type != "api" or (p_type == "hybrid" and user_mode == "web"):
+            stagger_idx += 1
 
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def aggregate_results(platform_results: Dict[str, dict],
-                             agg_platform: str = "BO",
+                             agg_platform: str = "DS",
                              agg_prompt_prefix: str = "",
                              prev_aggregate: str = "") -> Optional[str]:
     """
@@ -512,7 +672,7 @@ async def aggregate_results(platform_results: Dict[str, dict],
 
 
 async def generate_suggestions(aggregate_content: str, original_prompt: str,
-                                agg_platform: str = "BO") -> list:
+                                agg_platform: str = "DS") -> list:
     """
     基于聚合结果生成3-4个建议的后续问题
 

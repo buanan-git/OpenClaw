@@ -2,36 +2,107 @@
   "version": "1.0.0",
   "description": "Multi-LLM-Search 配置文件",
   "search": {
-    "agg_platform": "BO",
+    "agg_platform": "DS",
     "description_agg_platform": "聚合总结使用的平台（必须是 api 类型）",
     "agg_timeout": 360,
     "description_agg_timeout": "聚合 API 单次调用超时（秒），默认360秒",
     "default_platforms": [
       "DS",
-      "DB",
       "KM",
-      "QW"
+      "GLM",
+      "CD"
     ],
-    "description_default_platforms": "默认选中的平台列表",
+    "description_default_platforms": "默认选中的平台列表（API类平台默认选中，WEB类默认不选中）",
     "web_prompt_suffix": "（请以标准对话模式直接输出回答正文，禁止切换到文档生成、长文写作、深度思考等特殊模式）",
     "description_web_prompt_suffix": "追加到 Web 平台 prompt 末尾的约束指令，防止平台切换到文档生成等模式导致响应抓取失败。留空则不追加。"
   },
   "llm_platforms": {
     "DS": {
       "name": "DeepSeek",
-      "type": "web",
-      "url": "https://chat.deepseek.com"
+      "type": "hybrid",
+      "url": "https://chat.deepseek.com",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "deepseek-v3.2",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "KM": {
+      "name": "Kimi",
+      "type": "hybrid",
+      "url": "https://www.kimi.com",
+      "timeout": 480,
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "Kimi-K2.6",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 1,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "GLM": {
+      "name": "GLM",
+      "type": "api",
+      "url": "",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "GLM-5.1",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "MM": {
+      "name": "MiniMax",
+      "type": "hybrid",
+      "url": "",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "MiniMax-M2.7",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "CD": {
+      "name": "Claude",
+      "type": "hybrid",
+      "url": "https://claude.ai/",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "Claude Sonnet 4.6",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
     },
     "DB": {
       "name": "豆包",
       "type": "web",
       "url": "https://www.doubao.com/chat",
       "timeout": 480
-    },
-    "KM": {
-      "name": "Kimi",
-      "type": "web",
-      "url": "https://www.kimi.com"
     },
     "QW": {
       "name": "千问",
@@ -47,27 +118,6 @@
       "name": "Gemini",
       "type": "web",
       "url": "https://gemini.google.com/"
-    },
-    "CD": {
-      "name": "Claude",
-      "type": "web",
-      "url": "https://claude.ai/"
-    },
-    "BO": {
-      "name": "百度OneAPI",
-      "type": "api",
-      "url": "https://oneapi-comate.baidu-int.com",
-      "api_config": {
-        "base_url": "https://oneapi-comate.baidu-int.com/v1",
-        "api_endpoint": "/chat/completions",
-        "api_key": "sk-{your_api_key}",
-        "model": "deepseek-v3.1",
-        "timeout": 360,
-        "max_tokens": 16000,
-        "temperature": 0.7,
-        "response_path": "choices.0.message.content",
-        "request_format": "openai"
-      }
     }
   },
   "browser": {

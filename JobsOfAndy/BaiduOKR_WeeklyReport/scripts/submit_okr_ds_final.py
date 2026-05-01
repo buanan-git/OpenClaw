@@ -1769,6 +1769,8 @@ async def fill_okr_section(page, part2_data, base_employee_name=None):
             weekly_work = kr.get("weekly_work", "")
             if isinstance(weekly_work, list):
                 weekly_work = '\n'.join(weekly_work)
+            # 将 markdown 表格转换为 HTML table（用于回填时渲染）
+            weekly_work = _markdown_table_to_html(weekly_work)
             fill_order.append({
                 "o": obj_idx + 1,
                 "kr": kr_idx + 1,
@@ -2264,10 +2266,21 @@ async def fill_okr_section(page, part2_data, base_employee_name=None):
 
             # ==================== 输入内容 ====================
             dprint("\n    [输入内容] 开始输入...")
-            # 一次性粘贴全部内容
             dprint(f"      内容长度: {len(weekly_work)} 字符")
-            await page.keyboard.insert_text(weekly_work)
-            await asyncio.sleep(0.5)  # 等待粘贴完成
+
+            # 如果内容包含 HTML table，按方案1→方案3顺序尝试
+            if '<table' in weekly_work:
+                dprint("      检测到HTML表格，尝试方案1: 剪贴板粘贴...")
+                pasted = await _paste_html_via_clipboard(page, weekly_work)
+                if not pasted:
+                    dprint("      方案1失败，使用方案3: 空格对齐表格...")
+                    weekly_work = _html_table_to_space_aligned(weekly_work)
+                    await page.keyboard.insert_text(weekly_work)
+                    await asyncio.sleep(0.5)
+            else:
+                # 一次性粘贴全部内容
+                await page.keyboard.insert_text(weekly_work)
+                await asyncio.sleep(0.5)  # 等待粘贴完成
 
             await page.keyboard.press('Enter')
             await asyncio.sleep(0.1)
@@ -2914,12 +2927,205 @@ async def find_and_fill_nearby_input(page, label_locator, content):
         dprint(f"    [!] 失败: {e}")
     return False
 
+
+async def _paste_html_via_clipboard(page, html_content, plain_text=None):
+    """方案1: 使用 CDP 将 HTML 写入剪贴板并触发 Ctrl+V 粘贴"""
+    if plain_text is None:
+        plain_text = re.sub(r'<[^>]+>', ' ', html_content)
+        plain_text = re.sub(r'\s+', ' ', plain_text).strip()
+
+    try:
+        client = await page.context.new_cdp_session(page)
+        origin = await page.evaluate("window.location.origin")
+        await client.send('Browser.grantPermissions', {
+            'origin': origin,
+            'permissions': ['clipboardReadWrite', 'clipboardSanitizedWrite']
+        })
+
+        result = await page.evaluate("""async (args) => {
+            try {
+                if (typeof ClipboardItem === 'undefined') {
+                    throw new Error('ClipboardItem not supported');
+                }
+                const htmlBlob = new Blob([args.html], { type: 'text/html' });
+                const plainBlob = new Blob([args.plain], { type: 'text/plain' });
+                await navigator.clipboard.write([
+                    new ClipboardItem({
+                        'text/html': htmlBlob,
+                        'text/plain': plainBlob
+                    })
+                ]);
+                return 'ok';
+            } catch (e) {
+                return 'error: ' + e.message;
+            }
+        }""", {"html": html_content, "plain": plain_text})
+
+        if result != 'ok':
+            dprint(f"      [方案1] JS剪贴板写入失败: {result}")
+            return False
+
+        await page.keyboard.press('Control+v')
+        await asyncio.sleep(0.5)
+        return True
+    except Exception as e:
+        dprint(f"      [方案1] 剪贴板粘贴失败: {e}")
+        return False
+
+
+def _html_table_to_space_aligned(html_text):
+    """方案3: 将 HTML table 转换为纯文本空格对齐表格（支持固定列宽与自动换行）"""
+    from html import unescape
+    table_pattern = re.compile(r'<table[^>]*>.*?</table>', re.DOTALL | re.IGNORECASE)
+
+    def _text_width(text):
+        return sum(2 if ord(c) > 127 else 1 for c in text)
+
+    def _wrap_text(text, max_width):
+        """按显示宽度将文本换行，返回多行列表"""
+        if _text_width(text) <= max_width:
+            return [text]
+        lines = []
+        current_line = ''
+        current_width = 0
+        for char in text:
+            char_width = 2 if ord(char) > 127 else 1
+            if current_width + char_width > max_width:
+                lines.append(current_line)
+                current_line = char
+                current_width = char_width
+            else:
+                current_line += char
+                current_width += char_width
+        if current_line:
+            lines.append(current_line)
+        return lines
+
+    def convert_table(match):
+        table_html = match.group(0)
+        row_pattern = re.compile(r'<tr[^>]*>(.*?)</tr>', re.DOTALL | re.IGNORECASE)
+        rows = []
+        for row_match in row_pattern.finditer(table_html):
+            row_html = row_match.group(1)
+            cell_pattern = re.compile(r'<t[hd][^>]*>(.*?)</t[hd]>', re.DOTALL | re.IGNORECASE)
+            cells = []
+            for cell_match in cell_pattern.finditer(row_html):
+                cell_text = re.sub(r'<[^>]+>', ' ', cell_match.group(1))
+                cell_text = unescape(cell_text).strip()
+                cells.append(cell_text)
+            if cells:
+                rows.append(cells)
+
+        if not rows:
+            return match.group(0)
+
+        num_cols = max(len(r) for r in rows)
+
+        # 列宽规则：(类型, 值)
+        # fixed = 固定宽度；min = 最小宽度（内容超出则按内容）
+        # 默认规则兜底，防止列数不符时出错
+        default_rules = [
+            ('fixed', 7),    # 项目号
+            ('fixed', 30),   # 项目名称
+            ('fixed', 6),    # 项目阶段
+            ('fixed', 12),   # 里程碑
+            ('fixed', 100),  # 本周进展&风险说明（超过即换行）
+        ]
+
+        col_widths = []
+        for i in range(num_cols):
+            rule_type, rule_val = default_rules[i] if i < len(default_rules) else ('min', 10)
+            content_max = 0
+            for row in rows:
+                if i < len(row):
+                    content_max = max(content_max, _text_width(row[i]))
+            if rule_type == 'fixed':
+                target = rule_val
+            else:
+                target = max(rule_val, content_max)
+            col_widths.append(target)
+
+        # 对每行每列进行文本换行
+        wrapped_rows = []
+        for row in rows:
+            wrapped_row = []
+            for i, cell in enumerate(row):
+                wrapped_row.append(_wrap_text(cell, col_widths[i]))
+            # 补齐缺失列
+            for i in range(len(row), num_cols):
+                wrapped_row.append([''])
+            wrapped_rows.append(wrapped_row)
+
+        lines = []
+        for row_idx, wrapped_row in enumerate(wrapped_rows):
+            max_lines = max(len(cell_lines) for cell_lines in wrapped_row)
+            for line_idx in range(max_lines):
+                formatted_cells = []
+                for col_idx, cell_lines in enumerate(wrapped_row):
+                    cell_line = cell_lines[line_idx] if line_idx < len(cell_lines) else ''
+                    padding = col_widths[col_idx] - _text_width(cell_line)
+                    formatted_cells.append(cell_line + ' ' * max(padding, 0))
+                lines.append('| ' + ' | '.join(formatted_cells) + ' |')
+
+            if row_idx == 0:
+                sep_cells = []
+                for w in col_widths:
+                    sep_cells.append('-' * max(w, 1))
+                lines.append('|' + '|'.join(sep_cells) + '|')
+
+        return '\n'.join(lines)
+
+    return table_pattern.sub(convert_table, html_text)
+
+
+def _markdown_table_to_html(text):
+    """将文本中的 markdown 表格块转换为 HTML table"""
+    import re
+    # 匹配 markdown 表格块（多行，以 | 开头/结尾）
+    pattern = re.compile(r'(?:^|\n)(\|[^\n]*\|(?:\n\|\s*[-:]+\s*\|[^\n]*\|)?(?:\n\|[^\n]*\|)*)')
+
+    def convert_table(match):
+        block = match.group(1).strip()
+        lines = [l.strip() for l in block.split('\n') if l.strip()]
+        # 过滤分隔符行
+        data_lines = [l for l in lines if not re.match(r'^\|[\s\-:|]+\|$', l)]
+        if not data_lines:
+            return match.group(0)
+
+        rows = []
+        for line in data_lines:
+            cells = [c.strip() for c in line.split('|')[1:-1]]
+            if cells:
+                rows.append(cells)
+        if not rows:
+            return match.group(0)
+
+        html = '<table style="border-collapse:collapse;width:100%;font-size:14px;">'
+        html += '<thead><tr style="background:#f5f5f5;">'
+        for cell in rows[0]:
+            html += f'<th style="border:1px solid #ddd;padding:6px 8px;text-align:left;font-weight:600;">{cell}</th>'
+        html += '</tr></thead>'
+        if len(rows) > 1:
+            html += '<tbody>'
+            for row in rows[1:]:
+                html += '<tr>'
+                for cell in row:
+                    html += f'<td style="border:1px solid #ddd;padding:6px 8px;">{cell}</td>'
+                html += '</tr>'
+            html += '</tbody>'
+        html += '</table>'
+        return '\n' + html + '\n'
+
+    return pattern.sub(convert_table, text)
+
+
 async def fill_by_javascript(page, label_text, content):
     dprint(f"    [DEBUG-JS] 开始JavaScript填写，标签: {label_text[:30]}...")
     dprint(f"    [DEBUG-JS] 内容长度: {len(content)} 字符")
 
     try:
-        # 在Python中预处理内容
+        # 在Python中预处理内容：markdown 表格转 HTML
+        content = _markdown_table_to_html(content)
         normalized = content.replace("\r\n", "\n").replace("\r", "\n")
         lines = normalized.split("\n")
 
@@ -3038,8 +3244,20 @@ async def fill_by_javascript(page, label_text, content):
                 input.dispatchEvent(new Event('change', {bubbles: true}));
                 console.log('JS: 已设置value, 长度:', fullContent.length);
             } else if (input.isContentEditable || input.getAttribute('contenteditable') === 'true') {
-                // 对于contenteditable，使用<br>标签
-                const htmlContent = lines.join('<br>');
+                // 对于contenteditable，如果内容包含HTML table，直接设置innerHTML
+                // 否则使用<br>标签连接各行
+                let htmlContent;
+                if (fullContent.includes('<table')) {
+                    htmlContent = fullContent.split('\n').map(line => {
+                        line = line.trim();
+                        if (line.startsWith('<table') || line.startsWith('</table') || line.startsWith('<thead') || line.startsWith('</thead') || line.startsWith('<tbody') || line.startsWith('</tbody') || line.startsWith('<tr') || line.startsWith('</tr') || line.startsWith('<th') || line.startsWith('</th') || line.startsWith('<td') || line.startsWith('</td')) {
+                            return line;
+                        }
+                        return line ? line + '<br>' : '<br>';
+                    }).join('');
+                } else {
+                    htmlContent = lines.join('<br>');
+                }
                 input.innerHTML = htmlContent;
                 // 触发input事件
                 input.dispatchEvent(new Event('input', {bubbles: true}));
