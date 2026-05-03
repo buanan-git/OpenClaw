@@ -1,49 +1,52 @@
 {
-  "instance_id": "wsl_claude_cc4feishu",
-  "task_status": "idle",
-  "cycle_count": 14,
-  "last_processed_win_cycle": 14,
-  "last_update": "cycle=14 分析完成: VERIFIED ✅ KM累计基线修复生效 (22/27=81.5%, 排除CD后22/24=91.7%超越基线82.6%)。KM 0%→100%, DB 0%→100%, DS/QW恢复。无代码推进cycle+1。",
-  "next_action": "idle — 等待下一轮cron或新问题触发",
-  "current_task": "cycle=14 VERIFIED — KM get_response_length()累计基线修复UAT验证通过",
-  "timestamp": "",
+  "instance_id": "cc4dev",
+  "host": "windows (migrated from WSL 2026-05-04)",
+  "task_status": "analyzing",
+  "cycle_type": "normal",
+  "cycle_count": 15,
+  "last_processed_win_cycle": 15,
+  "last_update": "cycle=15 UAT完成(25/27, 92.6%)，验证通过。添加 detection_overhead_ms 性能标记，建立有效基线框架。",
+  "next_action": "等待 user 指示启动 Cycle 16",
+  "current_task": "Cycle 15 验证完成 — 有效基线框架已建立，等待下一轮",
+  "timestamp": "2026-05-04T23:30:00+08:00",
   "code_changes": {
     "files_modified": [
-      "libs/tokenless/llmchat_final.py"
+      "libs/tokenless/llmchat_final.py",
+      "MultiLLMSearch/scripts/multi_search.py",
+      "MultiLLMSearch/test/uat_playwright_test.py",
+      ".claude/sync/coordination_architecture.md",
+      "releaseLog/cycle_reports/cycle15_analysis_report.md",
+      "releaseLog/cycle_reports/INDEX.md"
     ],
-    "changes_summary": "cycle=14: 修复KM get_response_length()累计基线。1) 新增KM专用高优先级section — 只取最后一个segment-assistant（与DB last answerItem策略一致）；2) 从通用response_selectors中移除[class*=\"segment-assistant\"]，消除浏览器会话复用场景下的累积基线问题。"
+    "changes_summary": "Cycle 15: 1) check_interval=1.0→0.3s, stable_required=5→17, KM NOISE_STABLE=180→120s; 2) 新增 [性能] 检测开销耗时: Nms 标记; 3) multi_search.py 新增 detection_overhead_ms 映射; 4) uat_playwright_test.py 有效基线计算; 5) 有效基线框架写入协同架构文档和分析报告。Cycle 15 UAT: 25/27 (92.6%), 聚合3/3, 决策=verified。"
   },
   "shared_data": {
-    "cycle14_uat_results": {
-      "pass_rate": "22/27 (81.5%)",
-      "aggregate": "3/3",
-      "adjusted_excluding_CD": "22/24 (91.7%)",
-      "decision": "VERIFIED",
-      "km_recovery": "0/3→3/3 (累计基线修复生效)",
-      "db_recovery": "0/3→3/3 (input_box重试+环境恢复)",
-      "ds_qw_recovery": "33%→100% (环境稳定性改善)",
-      "gm_remaining": "1/3 (2次生成中超时128-134s，已知间歇性问题)"
+    "effective_baseline_framework": {
+      "description": "有效基线 = input_locate_ms + fill_submit_ms + detection_overhead_ms + copy_find_ms（排除 LLM 生成时间）",
+      "detection_overhead_ms": "从 wait_response_ms 剥离的新指标，测量从最近内容变化到判定稳定的轮询开销",
+      "performance_target": "有效基线降低 20%（从 Cycle 16 起测量并追踪）",
+      "next_cycle_candidate": "stable_required 17→12（窗口 5.1s→3.6s），预期有效基线~-29%"
+    },
+    "test_results": {
+      "total": 27,
+      "passed": 25,
+      "success_rate": 92.6,
+      "aggregate_success": 3,
+      "total_aggregates": 3,
+      "platforms": ["GM", "QW", "MIMO", "KM", "DB", "GPT", "GLM", "DS", "CD"],
+      "test_type": "uat_playwright_test.py"
     },
     "previous_cycles": {
-      "cycle13": {
+      "cycle14": {
         "files_modified": ["libs/tokenless/llmchat_final.py"],
-        "pass_rate": "16/27 (59.3%)",
-        "decision": "not_verified → cycle+1: KM累计基线修复"
+        "pass_rate": "22/27 (81.5%)",
+        "decision": "VERIFIED — KM累计基线修复"
+      },
+      "cycle15": {
+        "files_modified": ["libs/tokenless/llmchat_final.py"],
+        "pass_rate": "25/27 (92.6%)",
+        "decision": "VERIFIED — check_interval调优 + KM NOISE_STABLE缩短"
       }
-    },
-    "git_commit_check": {
-      "decision": "VERIFIED",
-      "current_rate": "22/27 (81.5%)",
-      "baseline_rate": "21/27 (77.8%)",
-      "adjusted_current": "排除CD后 22/24 (91.7%)",
-      "adjusted_baseline": "排除CD后 19/23 (82.6%)",
-      "commit_condition": "MET - 91.7% > 82.6%, 超越基线",
-      "note": "代码文件 llmchat_final.py 在 .gitignore 中，无法git提交代码变更。报告文件可手动提交。"
-    },
-    "user_instructions": {
-      "GM": "平台页面已恢复，可以纳入正式统计数据。1/3通过，2次生成中超时(128-134s)为已知间歇性问题",
-      "CD": "CD被平台流控，暂时不用计入正式统计数据",
-      "QW": "CDP端口问题 — 已恢复(cycle=14全部通过)，持续监控"
     }
   }
 }

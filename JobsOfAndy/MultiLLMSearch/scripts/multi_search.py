@@ -504,20 +504,13 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
                 error_analysis = "\nCOPY_FAILED: 页面响应已完成但复制按钮定位失败"
             elif "BrokenPipeError" in err_output or "Broken pipe" in err_output:
                 error_analysis = "\n[诊断] 管道断开，可能是父进程异常退出或浏览器启动失败"
-            elif ("连接失败" in err_output or "connect" in err_output.lower()):
-                # 排除 Chrome verbose 日志中的 MCS/GCM 连接失败（--enable-logging 产生）
-                # 这类消息如 "Failed to connect to MCS endpoint" 是 Chrome 内部诊断信息，
-                # 并非 CDP 端口连接失败，需要排除误判。
-                # 但中文"连接失败"仍视为有效错误信号。
-                _has_real_connect = "连接失败" in err_output
-                if not _has_real_connect:
-                    _connect_lines = [l for l in err_output.splitlines()
-                                      if "connect" in l.lower() and "mcs" not in l.lower()
-                                      and "gcm" not in l.lower() and "endpoint" not in l.lower()]
-                    if _connect_lines:
-                        _has_real_connect = True
-                if _has_real_connect:
-                    error_analysis = "\n[诊断] 浏览器连接失败，可能是CDP端口问题"
+            elif "连接失败" in err_output:
+                # 仅匹配中文"连接失败"，不扫描英文"connect"关键词。
+                # Chrome --enable-logging --v=1 会产生大量含 "connect" 的 verbose 日志
+                # （如 "Failed to connect to MCS endpoint"），这些是 Chrome 内部诊断信息，
+                # 并非 CDP 端口连接失败。英文关键词匹配无法通过黑名单穷举排除。
+                # 真实 CDP 连接失败通过 ###MONITOR### 结构化标记捕获。
+                error_analysis = "\n[诊断] 浏览器连接失败，可能是CDP端口问题"
             elif "启动失败" in err_output:
                 error_analysis = "\n[诊断] 浏览器启动失败"
 
@@ -536,7 +529,7 @@ def _extract_stage_timing(err_output: str) -> dict:
 
     Returns:
         {"input_locate_ms": N, "fill_submit_ms": N,
-         "wait_response_ms": N, "copy_find_ms": N,
+         "wait_response_ms": N, "detection_overhead_ms": N, "copy_find_ms": N,
          "_raw": {"中文节点名": ms, ...}}   # _raw 包含所有原始标记
     """
     if not err_output:
@@ -563,6 +556,7 @@ def _extract_stage_timing(err_output: str) -> dict:
         "输入框定位": "input_locate_ms",
         "填写提交": "fill_submit_ms",
         "等待响应": "wait_response_ms",
+	        "检测开销": "detection_overhead_ms",
         "复制按钮查找": "copy_find_ms",
         "复制": "copy_find_ms",       # 部分平台简写
         "复制按钮查找总": "copy_total_ms",

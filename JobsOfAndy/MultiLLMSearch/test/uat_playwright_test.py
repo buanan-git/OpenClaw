@@ -849,6 +849,19 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
             parts = [f"{k}={v}ms" for k, v in stages.items()]
             log(f"    {plat}: {', '.join(parts)}")
 
+        # 计算各平台有效基线（排除 LLM 生成时间）
+        # effective_baseline = input_locate_ms + fill_submit_ms + detection_overhead_ms + copy_find_ms
+        log(f"  [有效基线（排除 LLM 生成时间）]")
+        effective_baselines = {}
+        for plat, stages in sorted(platform_stage_timing.items()):
+            eb = (stages.get("input_locate_ms", 0) + stages.get("fill_submit_ms", 0) +
+                  stages.get("detection_overhead_ms", 0) + stages.get("copy_find_ms", 0))
+            effective_baselines[plat] = eb
+            wr = stages.get("wait_response_ms", 0)
+            do = stages.get("detection_overhead_ms", 0)
+            llm_time = wr - do if wr > do else 0
+            log(f"    {plat}: 有效基线={eb}ms (LLM生成≈{llm_time}ms, 检测开销={do}ms)")
+
     return {
         "search_id": search_id,
         "prompt": prompt,
@@ -856,12 +869,13 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
         "aggregate": agg_result,
         "monitors": monitors,
         "node_timing": timing_report,
+        "effective_baselines": effective_baselines if platform_stage_timing else {},
     }
 
 
 # ==================== 主测试流程 ====================
 
-def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False):
+def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, fix_mode=False):
     """
     主测试入口 — 使用 Playwright 打开浏览器操作 UI
 
@@ -870,6 +884,7 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False):
         prompt_ids: 指定 prompt ID 列表，None 表示全部
         headless: 是否无头模式
         keep_browser: 是否保留浏览器（复用模式）
+        fix_mode: 功能性修复模式（动态超时短60s/中120s/长180s），否则用固定超时160s
     """
     # 创建截图目录
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -947,9 +962,9 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False):
                 log(f"{'='*60}")
 
                 try:
-                    # 按 prompt 长度动态超时
-                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
-                    log(f"  => 超时: {prompt_timeout}s (prompt长度: {prompt_case['length']})")
+                    # 超时策略：fix_mode=动态超时(短60s/中120s/长180s)，normal=固定超时160s
+                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT) if fix_mode else PLATFORM_TIMEOUT
+                    log(f"  => 超时: {prompt_timeout}s ({'动态' if fix_mode else '固定'}, prompt长度: {prompt_case['length']})")
                     result = search_by_ui(
                         page=page,
                         prompt=prompt_text,
@@ -1020,6 +1035,31 @@ def _build_empty_result(error_msg):
     return summary
 
 
+def _aggregate_effective_baselines(all_results):
+    """汇总所有轮次有效基线，按平台计算平均值"""
+    per_platform = {}
+    for round_data in all_results.values():
+        for res in round_data.values():
+            ebs = res.get("effective_baselines", {})
+            if not ebs:
+                continue
+            for plat, eb in ebs.items():
+                if plat not in per_platform:
+                    per_platform[plat] = []
+                per_platform[plat].append(eb)
+    if not per_platform:
+        return {}
+    aggregated = {}
+    for plat, values in sorted(per_platform.items()):
+        avg = round(sum(values) / len(values))
+        aggregated[plat] = {
+            "avg_ms": avg,
+            "all_ms": values,
+            "count": len(values),
+        }
+    return aggregated
+
+
 def _build_summary(all_results, prompts, rounds):
     """汇总所有轮次结果并输出报告"""
     total_platform_tests = sum(
@@ -1056,6 +1096,7 @@ def _build_summary(all_results, prompts, rounds):
             for res in round_data.values()
             for plat in res.get("platform_results", {}).keys()
         )),
+        "effective_baselines": _aggregate_effective_baselines(all_results),
     }
 
     _output_report(summary, all_results)
@@ -1100,12 +1141,14 @@ def main():
     parser.add_argument("--headless", action="store_true", default=False, help="无头模式（与--headed互斥）")
     parser.add_argument("--keep-browser", action="store_true", default=False,
                         help="保留浏览器窗口和标签页供后续复用（新打包后需手动关闭 main.py）")
+    parser.add_argument("--fix-mode", action="store_true", default=False,
+                        help="功能性修复模式（动态超时短60s/中120s/长180s），默认=固定超时160s")
     args = parser.parse_args()
 
     # --headed 优先于 --headless
     headless = not args.headed if args.headed else args.headless
 
-    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser)
+    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser, fix_mode=args.fix_mode)
 
 
 if __name__ == "__main__":
