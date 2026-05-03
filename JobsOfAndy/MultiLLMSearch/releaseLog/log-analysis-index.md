@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "created_at": "2026-04-29T21:25:53.627603",
-  "last_updated": "2026-04-29T21:25:53.804079",
+  "last_updated": "2026-05-03T18:15:00+08:00",
   "documents": [
     {
       "file": "log-analysis.md",
@@ -17,6 +17,14 @@
       "size": 81427,
       "report_range": "3-?",
       "created_at": "2026-04-29T21:25:53.751846",
+      "is_active": true
+    },
+    {
+      "file": "cycle9_analysis_report.md",
+      "title": "Cycle 9 回归分析报告",
+      "size": 0,
+      "report_range": "9",
+      "created_at": "2026-05-03T18:15:00+08:00",
       "is_active": true
     }
   ],

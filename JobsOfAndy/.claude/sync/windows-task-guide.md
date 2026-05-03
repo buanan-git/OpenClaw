@@ -1,4 +1,8 @@
-# Windows (cc4qa) 端定时任务配置指南
+> **已归档** — 本文档已被统一架构文档替代。请参阅 [coordination_architecture.md](./coordination_architecture.md)。
+>
+> 原内容保留在 [backup/windows-task-guide.md.archived](./backup/windows-task-guide.md.archived)。
+
+# Windows (cc4qa) 端定时任务配置指南（已归档）
 
 ## 概述
 为实施 mission.json 中定义的纯定时任务协同方案，Windows (cc4qa) 端需要配置一个每3分钟执行的cron任务，与WSL (cc4feishu) 端的每5分钟任务形成双向协同。

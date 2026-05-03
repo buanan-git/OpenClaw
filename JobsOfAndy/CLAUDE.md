@@ -92,7 +92,8 @@ Multi-platform LLM comparison tool that sends queries to multiple platforms simu
 ```bash
 # Run in development mode
 cd MultiLLMSearch
-python main.py
+python main.py                    # 正常启动（自动打开浏览器）
+python main.py --no-browser       # 仅启动服务，不打开浏览器（用于自动化测试）
 
 # Build for current platform
 python scripts/build.py
@@ -233,6 +234,20 @@ python test/performance_test.py
 python test/quick_perf_test.py
 python test/web_mode_perf_test.py
 ```
+
+### Test Strategy: Functional Fix Mode
+
+在功能性bug修复周期中，UAT测试采用精简模式，修复完成后恢复正常测试：
+
+- **轮数**: 只跑1轮（`RUNS_PER_CYCLE = 1`，配置在 `cron_uat_check.py`）
+- **动态超时**: 按prompt长度自动适配
+  - 短prompt → 60s 超时
+  - 中prompt → 120s 超时
+  - 长prompt → 180s 超时
+  - 定义在 `uat_playwright_test.py` 的 `PROMPT_LENGTH_TIMEOUT` 字典
+- **适用范围**: 有明确功能性bug要修复的迭代周期（由WSL cc4feishu在`wsl_status.json`中标记）
+- **退出条件**: 修复完成后，恢复正常测试模式（多轮次 + 完整超时）
+- **切换机制**: 手动修改 `cron_uat_check.py` 的 `RUNS_PER_CYCLE` 和 `uat_playwright_test.py` 的超时配置
 
 ## Configuration
 
