@@ -1,0 +1,96 @@
+name: Build WeeklyReportTool
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version override (e.g. 1.2.0). Leave empty to use version.py default.'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+defaults:
+  run:
+    working-directory: JobsOfAndy/BaiduOKR_WeeklyReport
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright requests pyperclip pyinstaller pyarmor
+
+      - name: Install Playwright browsers
+        run: python -m playwright install chromium
+
+      - name: Patch version (if provided)
+        if: inputs.version != ''
+        shell: python
+        run: |
+          import re
+          from pathlib import Path
+          version_file = Path('scripts/version.py')
+          content = version_file.read_text(encoding='utf-8')
+          content = re.sub(
+              r'VERSION\s*=\s*"[^"]*"',
+              f'VERSION = "${{ inputs.version }}"',
+              content
+          )
+          version_file.write_text(content, encoding='utf-8')
+          print(f'Patched VERSION to ${{ inputs.version }}')
+
+      - name: Build with PyInstaller
+        run: python scripts/build.py --method pyinstaller
+
+      - name: List release artifacts
+        run: ls -la release/*.zip || dir release\*.zip
+        shell: bash
+        continue-on-error: true
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeeklyReportTool-${{ runner.os }}
+          path: JobsOfAndy/BaiduOKR_WeeklyReport/release/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List downloaded artifacts
+        run: find artifacts -type f -name '*.zip'
+        working-directory: .
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.zip
+          generate_release_notes: true

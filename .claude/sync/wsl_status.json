@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-04-29T12:22:25.627209+00:00",
+  "instance_id": "wsl_claude",
+  "current_task": "initializing_sync_manager",
+  "task_status": "in_progress",
+  "last_update": "wsl_claude同步管理器初始化",
+  "next_action": "等待对方实例响应",
+  "shared_data": {
+    "working_directory": "/mnt/d/OpenClaw",
+    "sync_directory": "/mnt/d/OpenClaw/.claude/sync",
+    "manager_version": "1.0.0"
+  },
+  "pending_tasks": [
+    "建立初始通信",
+    "确认协议版本",
+    "开始测试循环"
+  ],
+  "cycle_count": 0
+}
