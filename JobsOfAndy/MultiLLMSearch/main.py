@@ -898,7 +898,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             api_only_platforms = []
             web_only_platforms = []
             # 隐藏列表：前端不显示但后端仍支持的平台
-            HIDDEN_PLATFORMS = {"MM"}
+            HIDDEN_PLATFORMS = {"MM", "DS4P", "DS4F"}
             for key, val in platforms.items():
                 if key in HIDDEN_PLATFORMS:
                     continue

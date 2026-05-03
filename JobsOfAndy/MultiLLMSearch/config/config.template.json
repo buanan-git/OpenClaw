@@ -12,8 +12,6 @@
       "GLM",
       "MM",
       "CD",
-      "DS4P",
-      "DS4F",
       "MIMO"
     ],
     "description_default_platforms": "默认选中的平台列表（API类平台默认选中，WEB类默认不选中）",
@@ -29,7 +27,7 @@
         "base_url": "https://oneapi-comate.baidu-int.com/v1",
         "api_endpoint": "/chat/completions",
         "api_key": "sk-{your_api_key}",
-        "model": "deepseek-v3.2",
+        "model": "DeepSeek-V4-Flash",
         "timeout": 360,
         "max_tokens": 16000,
         "temperature": 0.7,

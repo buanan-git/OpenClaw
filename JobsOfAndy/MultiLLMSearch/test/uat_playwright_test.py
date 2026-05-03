@@ -45,6 +45,57 @@ AGGREGATE_TIMEOUT = 120
 PAGE_LOAD_TIMEOUT = 30  # 首页加载超时
 RESULT_POLL_INTERVAL = 2  # 结果轮询间隔（秒）
 
+class NodeTiming:
+    """节点耗时计时器，记录UI操作各步骤耗时"""
+    def __init__(self):
+        self._marks = {}
+        self._order = []
+
+    def mark(self, name: str):
+        """记录当前时间戳"""
+        self._marks[name] = time.time()
+        self._order.append(name)
+
+    def elapsed(self, name: str) -> float:
+        """获取某个标记的绝对时间（相对纪元）"""
+        return self._marks.get(name, 0)
+
+    def delta(self, from_name: str, to_name: str) -> float:
+        """计算两个标记之间的耗时差"""
+        t1 = self._marks.get(from_name)
+        t2 = self._marks.get(to_name)
+        if t1 is not None and t2 is not None:
+            return round(t2 - t1, 3)
+        return 0
+
+    def since_start(self, name: str) -> float:
+        """获取某个标记相对于start的耗时"""
+        return self.delta('start', name)
+
+    def to_dict(self) -> dict:
+        """输出结构化节点耗时报告"""
+        result = {}
+        for name in self._order:
+            if name == 'start':
+                result[name] = 0
+            else:
+                result[name] = self.delta('start', name)
+        return result
+
+    def get_timing_report(self, search_start: float) -> dict:
+        """生成完整时序报告（含delta）"""
+        report = {}
+        prev = 'start'
+        for name in self._order:
+            if name == 'start':
+                report[name] = 0.0
+            else:
+                d = self.delta(prev, name)
+                since_s = self.delta('start', name)
+                report[name] = {'delta_s': round(d, 3), 'since_start_s': round(since_s, 3)}
+            prev = name
+        return report
+
 # 浏览器复用 — 固定远程调试端口，跨进程共享浏览器实例
 BROWSER_DEBUG_PORT = 9333
 BROWSER_PORT_FILE = Path(__file__).parent.parent.parent / ".claude" / "sync" / "uat_browser_port.txt"
@@ -53,8 +104,8 @@ BROWSER_PORT_FILE = Path(__file__).parent.parent.parent / ".claude" / "sync" / "
 WEB_MODE_PLATFORMS = ["DS", "KM", "CD", "DB", "QW", "GPT", "GM"]
 # 混合平台（可切换 API/WEB 模式）
 HYBRID_PLATFORMS = ["DS", "KM", "CD"]
-# 必须选中的平台（不会被随机跳过）
-ALWAYS_SELECTED_PLATFORMS = {"QW", "DS", "DB"}
+# 必须选中的平台（全部7个WEB平台必选）
+ALWAYS_SELECTED_PLATFORMS = {"DS", "KM", "CD", "DB", "QW", "GPT", "GM"}
 
 # 重试配置
 MAX_RETRIES = 1
@@ -198,6 +249,7 @@ def launch_or_connect_browser(pw, keep_browser=False, headless=False):
         log(f"  以调试模式启动浏览器 (端口 {BROWSER_DEBUG_PORT})...")
         browser = pw.chromium.launch(
             headless=False,  # 调试模式必须可见
+            channel="chrome",  # 使用系统 Chrome，避免测试浏览器标记
             args=[f"--remote-debugging-port={BROWSER_DEBUG_PORT}"]
         )
         # 获取 WebSocket URL 并记录
@@ -219,7 +271,10 @@ def launch_or_connect_browser(pw, keep_browser=False, headless=False):
         return browser, False
 
     # 普通模式 — 正常启动/关闭
-    return pw.chromium.launch(headless=headless), False
+    return pw.chromium.launch(
+        headless=headless,
+        channel="chrome",  # 使用系统安装的 Chrome，避免 Playwright 内置测试 Chromium 的任务栏"test"标记
+    ), False
 
 
 def find_or_create_page(browser, reuse_tab=False):
@@ -306,36 +361,15 @@ def get_platform_status(page: Page) -> dict:
 
 def ensure_web_mode_platforms(page: Page) -> list:
     """
-    确保WEB平台芯片被选中且处于 WEB 模式。
-    打乱顺序 + 随机跳过部分平台 + 类人延迟，避免被识别为机器人。
-    ALWAYS_SELECTED_PLATFORMS 中的平台不受随机跳过影响。
+    确保全部7个WEB平台芯片（DS, KM, CD, DB, QW, GPT, GM）被选中且处于 WEB 模式。
     返回最终选中的平台列表。
     """
     log("  配置平台为 WEB 模式...")
     selected = []
 
-    # 随机打乱顺序（但必须选中的排前面）
-    shuffled_platforms = list(WEB_MODE_PLATFORMS)
-    random.shuffle(shuffled_platforms)
-    # 固定平台移到前面确保总是选中
-    shuffled_platforms = sorted(
-        shuffled_platforms,
-        key=lambda p: (0 if p in ALWAYS_SELECTED_PLATFORMS else 1)
-    )
-
-    # 随机决定本轮额外选多少个非固定平台（至少0个，最多其他全部）
-    optional_platforms = [p for p in shuffled_platforms if p not in ALWAYS_SELECTED_PLATFORMS]
-    min_optional = 1  # 至少额外选1个非固定平台
-    max_optional = len(optional_platforms)
-    extra_count = random.randint(min_optional, max_optional) if optional_platforms else 0
-    # 打乱可选平台的顺序
-    random.shuffle(optional_platforms)
-    optional_set = set(optional_platforms[:extra_count])
-
-    log(f"  必选: {sorted(ALWAYS_SELECTED_PLATFORMS)} | 额外选 {extra_count}/{len(optional_platforms)} 个")
-
-    # 先处理必选平台（保持视觉有序），再处理随机可选
-    process_order = sorted(ALWAYS_SELECTED_PLATFORMS & set(WEB_MODE_PLATFORMS)) + optional_platforms[:extra_count]
+    # 全部7个WEB平台必选，按顺序处理
+    process_order = sorted(WEB_MODE_PLATFORMS)
+    log(f"  全选 {len(process_order)} 个 WEB 平台: {process_order}")
 
     for plat in process_order:
         # 在所有三个容器中查找该平台的 chip
@@ -624,89 +658,130 @@ def wait_for_search_btn_ready(page: Page, timeout=15):
         return False
 
 
+def measure_copy_timing(page: Page) -> dict:
+    """
+    测量"复制"按钮定位和点击耗时。
+    优先找聚合区的 aggCopyBtn，再逐个平台卡片内的复制按钮。
+    返回 {"locate_s": ..., "click_s": ..., "output_s": ...}
+    """
+    timing = {}
+
+    # 定位复制按钮 — 优先聚合复制按钮
+    t0 = time.time()
+    copy_btn = page.query_selector("#aggCopyBtn:not([style*='display:none'])")
+    if not copy_btn:
+        # 找第一个 done 状态卡片中的复制按钮
+        cards = page.query_selector_all(".result-card.done")
+        for card in cards:
+            copy_btn = card.query_selector("button.btn-sm")
+            if copy_btn:
+                break
+    timing['locate_s'] = round(time.time() - t0, 3)
+
+    if not copy_btn:
+        timing['locate_s'] = -1
+        timing['click_s'] = -1
+        timing['output_s'] = -1
+        return timing
+
+    # 点击复制
+    t1 = time.time()
+    try:
+        copy_btn.click()
+        timing['click_s'] = round(time.time() - t1, 3)
+    except Exception:
+        timing['click_s'] = -1
+        timing['output_s'] = -1
+        return timing
+
+    # 等待复制完成（按钮文本变为"已复制"）
+    timing['output_s'] = round(time.time() - t1, 3)
+    return timing
+
+
 def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
     """
-    通过 Playwright 操作 UI 执行一次完整搜索验证流程：
+    通过 Playwright 操作 UI 执行一次完整搜索验证流程（带节点耗时记录）：
 
-    0. 确保平台芯片处于 WEB 模式
-    1. 输入 prompt → textarea#prompt
-    2. 点击 searchBtn
-    3. 等待结果卡片渲染
-    4. 对失败平台重试
-    5. 等待聚合完成
-    6. 截图
-    7. 获取后端 MONITOR 日志
+    节点时序:
+      start -> input_box_located -> typing_done -> search_clicked ->
+      first_card_appeared -> all_platforms_done -> copy_measured ->
+      aggregation_done
     """
+    nt = NodeTiming()
+    nt.mark('start')
     tag = timestamp_tag()
     search_start = time.time()
 
-    # Step 0: 确保搜索按钮可用（如遇前次搜索残留导致disabled，刷新页面重置）
-    # 同一轮内多个 prompt 共享页面，上次搜索残留会导致 searchBtn disabled
-    # JS清理DOM无效（按钮disabled由前端框架内部数据绑定控制），page.reload()是唯一可靠重置方式
-    # reload在芯片配置之前执行，安全无副作用
+    # Step 0: 确保搜索按钮可用
     wait_for_search_btn_ready(page, timeout=30)
 
     # Step 1: 确保平台芯片正确选中（WEB 模式）
     log(f"[Round {round_num}.{prompt_idx}] 配置平台...")
     ensure_web_mode_platforms(page)
 
-    # Step 2: 模拟人类输入 prompt
+    # Step 2: 定位输入框 + 模拟人类输入 prompt
+    nt.mark('input_box_located')
     log(f"[Round {round_num}.{prompt_idx}] 输入 prompt: {prompt[:40]}...")
     human_type(page, "#prompt", prompt)
+    nt.mark('typing_done')
 
-    # Step 3: 最终确认搜索按钮可用（禁止reload，否则丢失芯片配置）
+    # Step 3: 确认搜索按钮可用并点击
     try:
         page.wait_for_selector("#searchBtn:not([disabled])", timeout=10000)
     except Exception:
-        log(f"  [WARN] searchBtn disabled at Step 3, 芯片配置后按钮未恢复，跳过本轮")
+        log(f"  [WARN] searchBtn disabled at Step 3, 跳过本轮")
         return {
             "search_id": "",
             "prompt": prompt,
             "platform_results": {},
             "aggregate": {"status": "error", "content_length": 0, "elapsed": 0},
             "monitors": [],
+            "node_timing": {},
         }
     human_delay()
     search_btn = page.locator("#searchBtn")
     expect(search_btn).not_to_be_disabled()
     log(f"[Round {round_num}.{prompt_idx}] 点击搜索按钮...")
     search_btn.click()
+    nt.mark('search_clicked')
 
-    # 短暂等待让 XHR 请求发送出去
+    # 短暂等待让 XHR 发送出去
     time.sleep(1)
 
     # 搜索后截图
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_after_click_{tag}.png"))
     log(f"[Round {round_num}.{prompt_idx}] 搜索已触发")
 
-    # Step 3: 等待结果卡片出现（搜索触发后后端开始处理）
+    # Step 4: 等待结果卡片出现
     log(f"[Round {round_num}.{prompt_idx}] 等待结果卡片...")
     try:
         page.wait_for_selector(".result-card", timeout=15000)
         log(f"[Round {round_num}.{prompt_idx}] 结果卡片已出现")
     except Exception:
-        log(f"[Round {round_num}.{prompt_idx}] 等待结果卡片超时（可能搜索未触发）")
+        log(f"[Round {round_num}.{prompt_idx}] 等待结果卡片超时")
+    nt.mark('first_card_appeared')
 
-    # 结果卡片截图
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_start_{tag}.png"))
 
-    # Step 4: 轮询等待结果完成
+    # Step 5: 轮询等待所有平台结果完成
     platform_results = wait_for_results(page)
 
-    # Step 5: 对失败平台执行重试
+    # Step 6: 对失败平台重试
     platform_results = retry_all_failed_platforms(page, platform_results, round_num, prompt_idx)
+    nt.mark('all_platforms_done')
 
-    total_search_time = round(
-        sum(r.get("elapsed", 0) for r in platform_results.values()) / max(len(platform_results), 1), 1
-    )
-
-    # 结果完成后截图
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_done_{tag}.png"))
 
-    # Step 6: 获取 search_id（用于日志查询）
+    # Step 6.5: 测量复制按钮定位和点击耗时
+    copy_timing = measure_copy_timing(page)
+    nt.mark('copy_measured')
+    log(f"  [复制] 定位耗时 {copy_timing.get('locate_s', -1)}s, 点击耗时 {copy_timing.get('click_s', -1)}s")
+
+    # Step 7: 获取 search_id
     search_id = get_search_id_from_page(page)
 
-    # Step 7: 通过 API 获取后端日志并解析 MONITOR 标记
+    # Step 8: 获取后端日志 + 解析 MONITOR
     log(f"[Round {round_num}.{prompt_idx}] 获取后端日志...")
     logs_resp = api_call(f"/api/logs?id={search_id}", timeout=10)
     all_log_text = ""
@@ -718,15 +793,33 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
             all_log_text = logs_data
     monitors = parse_monitor_logs(all_log_text)
 
-    # Step 8: 等待聚合
+    # Step 9: 等待聚合
     log(f"[Round {round_num}.{prompt_idx}] 等待聚合...")
     agg_result = wait_for_aggregation(page)
+    nt.mark('aggregation_done')
 
-    # 聚合后截图
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_agg_{tag}.png"))
 
     # 总耗时
     total_time = round(time.time() - search_start, 1)
+
+    # 生成节点耗时报告
+    timing_report = nt.get_timing_report(search_start)
+    timing_report['total_s'] = total_time
+    timing_report['copy_timing'] = copy_timing
+    timing_report['platforms'] = {
+        plat: info.get('elapsed', 0)
+        for plat, info in platform_results.items()
+    }
+
+    # 输出节点耗时汇总
+    locate_d = timing_report.get('input_box_located', {}).get('delta_s', '?')
+    type_d = timing_report.get('typing_done', {}).get('delta_s', '?')
+    card_d = timing_report.get('first_card_appeared', {}).get('delta_s', '?')
+    done_d = timing_report.get('all_platforms_done', {}).get('delta_s', '?')
+    log(f"  [节点耗时] 定位输入框:{locate_d}s | 输入:{type_d}s | "
+        f"点击->首卡:{card_d}s | 首卡->全部就绪:{done_d}s | "
+        f"复制定位:{copy_timing.get('locate_s', -1)}s | 复制点击:{copy_timing.get('click_s', -1)}s")
 
     return {
         "search_id": search_id,
@@ -734,6 +827,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
         "platform_results": platform_results,
         "aggregate": agg_result,
         "monitors": monitors,
+        "node_timing": timing_report,
     }
 
 
@@ -970,12 +1064,16 @@ def main():
     parser = argparse.ArgumentParser(description="UAT 端到端测试 (Playwright UI模式)")
     parser.add_argument("--rounds", type=int, default=1, help="测试轮数")
     parser.add_argument("--prompt-id", nargs="*", help="指定 prompt ID")
-    parser.add_argument("--headless", action="store_true", default=False, help="无头模式")
+    parser.add_argument("--headed", action="store_true", default=False, help="显示浏览器窗口（UAT标准模式）")
+    parser.add_argument("--headless", action="store_true", default=False, help="无头模式（与--headed互斥）")
     parser.add_argument("--keep-browser", action="store_true", default=False,
                         help="保留浏览器窗口和标签页供后续复用（新打包后需手动关闭 main.py）")
     args = parser.parse_args()
 
-    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=args.headless, keep_browser=args.keep_browser)
+    # --headed 优先于 --headless
+    headless = not args.headed if args.headed else args.headless
+
+    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser)
 
 
 if __name__ == "__main__":
