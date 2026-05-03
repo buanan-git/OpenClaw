@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": ["*"]
+  },
+  "env": {
+    "CLAUDE_ROLE": "relay"
+  },
+  "autoMemoryDirectory": "",
+  "autoCompactEnabled": true,
+  "autoCompactWindow": 150000
+}
