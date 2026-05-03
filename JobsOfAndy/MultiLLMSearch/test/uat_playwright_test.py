@@ -648,10 +648,19 @@ def wait_for_aggregation(page: Page, timeout=AGGREGATE_TIMEOUT) -> dict:
 
 def get_search_id_from_page(page: Page) -> str:
     """
-    从页面获取 search_id。可能显示在状态行或页面某个元素中。
-    备选：通过 API 获取（如果后端有 /api/current_search 之类接口）
+    从页面获取 search_id。
+    优先从 JS 变量 window.currentSearchId 提取（最可靠）。
+    其次从页面元素提取。
     """
-    # 优先从状态行获取 - 搜索后会显示 search_id
+    # 优先从 JS 变量获取（前端 POST /api/search 后设置 currentSearchId）
+    try:
+        sid = page.evaluate('window.currentSearchId')
+        if sid and isinstance(sid, str) and len(sid) >= 8:
+            return sid
+    except Exception:
+        pass
+
+    # 从状态行获取
     status_row = page.query_selector("#statusRow")
     if status_row:
         text = status_row.inner_text()
@@ -666,14 +675,14 @@ def get_search_id_from_page(page: Page) -> str:
         if sid:
             return sid
 
-    # 最后手段：调用 API（如果有 running search）
+    # 最后手段：调用 API
     resp = api_call("/api/result", timeout=5)
     if "search_id" in resp:
         return resp["search_id"]
     if "id" in resp:
         return resp["id"]
 
-    return "playwright_ui_test"
+    return ""
 
 
 def wait_for_search_btn_ready(page: Page, timeout=15):
