@@ -21,7 +21,7 @@ UAT 端到端测试 — Playwright 浏览器操控主页面，模拟真实用户
   python test/uat_playwright_test.py --headless        # 无头模式
 
 输出:
-  - stdout: 实时日志 + 最终 __RESULT_JSON__ 供 polling_daemon 解析
+  - stdout: 实时日志 + 最终 __RESULT_JSON__ 供上层脚本解析
   - uat_web_mode_report.json: 完整 JSON 报告
   - uat_screenshots/: 关键步骤截图
 """
@@ -40,7 +40,9 @@ from playwright.sync_api import sync_playwright, Page, expect
 BASE_URL = "http://localhost:8082"
 
 # 全局统一超时：有结果（成功或失败）即完成，不等满 timeout
-PLATFORM_TIMEOUT = 160
+# 按 prompt 长度动态超时：短=60s, 中=120s, 长=180s
+PLATFORM_TIMEOUT = 160  # 默认超时（兼容旧调用）
+PROMPT_LENGTH_TIMEOUT = {"短": 60, "中": 120, "长": 180}
 AGGREGATE_TIMEOUT = 120
 PAGE_LOAD_TIMEOUT = 30  # 首页加载超时
 RESULT_POLL_INTERVAL = 2  # 结果轮询间隔（秒）
@@ -428,6 +430,7 @@ def retry_failed_platform(page: Page, platform_code: str, timeout=RETRY_TIMEOUT)
     """
     点击失败平台的"重试"按钮并等待其结果。
     返回重试结果 {"status", "content_length", "elapsed"}。
+    优先尝试 DOM 按钮点击，失败时通过 API 重试。
     """
     start_time = time.time()
 
@@ -437,11 +440,28 @@ def retry_failed_platform(page: Page, platform_code: str, timeout=RETRY_TIMEOUT)
         return {"status": "error", "content_length": 0, "elapsed": 0, "error": "卡片不存在"}
 
     retry_btn = card.query_selector("button:has-text('重试')")
-    if not retry_btn:
-        return {"status": "error", "content_length": 0, "elapsed": 0, "error": "重试按钮不存在"}
-
-    log(f"    [{platform_code}] 点击重试按钮...")
-    retry_btn.click()
+    if retry_btn:
+        log(f"    [{platform_code}] 点击重试按钮...")
+        retry_btn.click()
+    else:
+        # DOM 按钮未找到（常见于 innerHTML 替换后引用失效）
+        # 尝试通过 API 重试，绕过前端 DOM 状态问题
+        log(f"    [{platform_code}] DOM重试按钮未找到，尝试API重试...")
+        search_id = get_search_id_from_page(page)
+        if search_id and search_id != "playwright_ui_test":
+            api_result = api_call("/api/retry",
+                                  data={"search_id": search_id, "platform": platform_code},
+                                  method="POST", timeout=10)
+            if "error" in api_result:
+                err = api_result["error"]
+                log(f"    [{platform_code}] API重试失败: {err}")
+                actual_error = _extract_card_error(card) or f"API重试失败: {err}"
+                return {"status": "error", "content_length": 0, "elapsed": 0, "error": actual_error}
+            log(f"    [{platform_code}] API重试请求已发送")
+        else:
+            # 无法获取 search_id，返回卡片原始错误（而非 "重试按钮不存在"）
+            actual_error = _extract_card_error(card) or "重试按钮不存在"
+            return {"status": "error", "content_length": 0, "elapsed": 0, "error": actual_error}
 
     # 等待该平台卡片状态变更
     while time.time() - start_time < timeout:
@@ -474,6 +494,20 @@ def retry_failed_platform(page: Page, platform_code: str, timeout=RETRY_TIMEOUT)
         time.sleep(RESULT_POLL_INTERVAL)
 
     return {"status": "timeout", "content_length": 0, "elapsed": round(timeout, 1)}
+
+
+def _extract_card_error(card) -> str:
+    """从错误卡片中提取原始错误信息，替代通用占位消息。"""
+    try:
+        badge = card.query_selector(".r-badge")
+        badge_text = badge.inner_text().strip() if badge else ""
+        body_el = card.query_selector(".r-body")
+        body_text = body_el.inner_text().strip()[:200] if body_el else ""
+        if badge_text and body_text:
+            return f"{badge_text}: {body_text}"
+        return body_text or badge_text or ""
+    except Exception:
+        return ""
 
 
 def retry_all_failed_platforms(page: Page, platform_results: dict, round_num=1, prompt_idx=0) -> dict:
@@ -658,55 +692,42 @@ def wait_for_search_btn_ready(page: Page, timeout=15):
         return False
 
 
-def measure_copy_timing(page: Page) -> dict:
+
+
+def _fetch_per_platform_timing(search_id: str) -> dict:
+    """从 /api/result 获取各平台的 stage_timing（节点耗时）
+
+    Returns:
+        {"DS": {"input_locate_ms": N, "fill_submit_ms": N, ...}, ...}
     """
-    测量"复制"按钮定位和点击耗时。
-    优先找聚合区的 aggCopyBtn，再逐个平台卡片内的复制按钮。
-    返回 {"locate_s": ..., "click_s": ..., "output_s": ...}
-    """
-    timing = {}
-
-    # 定位复制按钮 — 优先聚合复制按钮
-    t0 = time.time()
-    copy_btn = page.query_selector("#aggCopyBtn:not([style*='display:none'])")
-    if not copy_btn:
-        # 找第一个 done 状态卡片中的复制按钮
-        cards = page.query_selector_all(".result-card.done")
-        for card in cards:
-            copy_btn = card.query_selector("button.btn-sm")
-            if copy_btn:
-                break
-    timing['locate_s'] = round(time.time() - t0, 3)
-
-    if not copy_btn:
-        timing['locate_s'] = -1
-        timing['click_s'] = -1
-        timing['output_s'] = -1
-        return timing
-
-    # 点击复制
-    t1 = time.time()
+    if not search_id:
+        return {}
     try:
-        copy_btn.click()
-        timing['click_s'] = round(time.time() - t1, 3)
-    except Exception:
-        timing['click_s'] = -1
-        timing['output_s'] = -1
+        resp = api_call(f"/api/result?id={search_id}", timeout=5)
+        results = resp.get("results", {})
+        timing = {}
+        for plat, info in results.items():
+            st = info.get("stage_timing") or {}
+            if st:
+                # 移除 _raw 冗余字段，只保留结构化数据
+                timing[plat] = {k: v for k, v in st.items() if k != "_raw"}
         return timing
+    except Exception as e:
+        log(f"  [WARN] 获取平台节点耗时失败: {e}")
+        return {}
 
-    # 等待复制完成（按钮文本变为"已复制"）
-    timing['output_s'] = round(time.time() - t1, 3)
-    return timing
 
-
-def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
+def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_timeout=PLATFORM_TIMEOUT):
     """
     通过 Playwright 操作 UI 执行一次完整搜索验证流程（带节点耗时记录）：
 
-    节点时序:
-      start -> input_box_located -> typing_done -> search_clicked ->
-      first_card_appeared -> all_platforms_done -> copy_measured ->
+    节点时序（主页面）:
+      start -> typing_done -> search_clicked ->
+      first_card_appeared -> all_platforms_done ->
       aggregation_done
+
+    各平台节点耗时（从后端 /api/result 获取，复用 llmchat_final [性能] 埋点）:
+      input_locate_ms, fill_submit_ms, wait_response_ms, copy_find_ms
     """
     nt = NodeTiming()
     nt.mark('start')
@@ -720,8 +741,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
     log(f"[Round {round_num}.{prompt_idx}] 配置平台...")
     ensure_web_mode_platforms(page)
 
-    # Step 2: 定位输入框 + 模拟人类输入 prompt
-    nt.mark('input_box_located')
+    # Step 2: 模拟人类输入 prompt
     log(f"[Round {round_num}.{prompt_idx}] 输入 prompt: {prompt[:40]}...")
     human_type(page, "#prompt", prompt)
     nt.mark('typing_done')
@@ -764,8 +784,8 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
 
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_start_{tag}.png"))
 
-    # Step 5: 轮询等待所有平台结果完成
-    platform_results = wait_for_results(page)
+    # Step 5: 轮询等待所有平台结果完成（按 prompt 长度动态超时）
+    platform_results = wait_for_results(page, timeout=prompt_timeout)
 
     # Step 6: 对失败平台重试
     platform_results = retry_all_failed_platforms(page, platform_results, round_num, prompt_idx)
@@ -773,13 +793,16 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
 
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_done_{tag}.png"))
 
-    # Step 6.5: 测量复制按钮定位和点击耗时
-    copy_timing = measure_copy_timing(page)
-    nt.mark('copy_measured')
-    log(f"  [复制] 定位耗时 {copy_timing.get('locate_s', -1)}s, 点击耗时 {copy_timing.get('click_s', -1)}s")
-
     # Step 7: 获取 search_id
     search_id = get_search_id_from_page(page)
+
+    # Step 7.5: 从 /api/result 获取各平台节点耗时
+    platform_stage_timing = _fetch_per_platform_timing(search_id)
+    if platform_stage_timing:
+        log(f"  [各平台节点耗时]")
+        for plat, stages in sorted(platform_stage_timing.items()):
+            parts = [f"{k}={v}ms" for k, v in stages.items()]
+            log(f"    {plat}: {', '.join(parts)}")
 
     # Step 8: 获取后端日志 + 解析 MONITOR
     log(f"[Round {round_num}.{prompt_idx}] 获取后端日志...")
@@ -806,20 +829,25 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0):
     # 生成节点耗时报告
     timing_report = nt.get_timing_report(search_start)
     timing_report['total_s'] = total_time
-    timing_report['copy_timing'] = copy_timing
     timing_report['platforms'] = {
         plat: info.get('elapsed', 0)
         for plat, info in platform_results.items()
     }
+    timing_report['platform_stage_timing'] = platform_stage_timing
 
-    # 输出节点耗时汇总
-    locate_d = timing_report.get('input_box_located', {}).get('delta_s', '?')
+    # 输出节点耗时汇总（仅主页面流程节点）
     type_d = timing_report.get('typing_done', {}).get('delta_s', '?')
     card_d = timing_report.get('first_card_appeared', {}).get('delta_s', '?')
     done_d = timing_report.get('all_platforms_done', {}).get('delta_s', '?')
-    log(f"  [节点耗时] 定位输入框:{locate_d}s | 输入:{type_d}s | "
-        f"点击->首卡:{card_d}s | 首卡->全部就绪:{done_d}s | "
-        f"复制定位:{copy_timing.get('locate_s', -1)}s | 复制点击:{copy_timing.get('click_s', -1)}s")
+    log(f"  [节点耗时] 输入:{type_d}s | "
+        f"点击->首卡:{card_d}s | 首卡->全部就绪:{done_d}s")
+
+    # 输出各平台节点耗时
+    if platform_stage_timing:
+        log(f"  [各平台节点耗时（从后端获取）]")
+        for plat, stages in sorted(platform_stage_timing.items()):
+            parts = [f"{k}={v}ms" for k, v in stages.items()]
+            log(f"    {plat}: {', '.join(parts)}")
 
     return {
         "search_id": search_id,
@@ -919,11 +947,15 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False):
                 log(f"{'='*60}")
 
                 try:
+                    # 按 prompt 长度动态超时
+                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
+                    log(f"  => 超时: {prompt_timeout}s (prompt长度: {prompt_case['length']})")
                     result = search_by_ui(
                         page=page,
                         prompt=prompt_text,
                         round_num=round_num,
                         prompt_idx=idx,
+                        prompt_timeout=prompt_timeout,
                     )
                 except Exception as e:
                     log(f"[ERROR] search_by_ui 异常: {e}")
@@ -1047,7 +1079,7 @@ def _output_report(summary, all_results):
     except Exception as e:
         log(f"[WARN] 保存报告失败: {e}")
 
-    # 输出 JSON 供 polling_daemon 解析
+    # 输出 JSON 供上层脚本解析
     print(f"\n__RESULT_JSON__{json.dumps(summary, ensure_ascii=False)}")
 
     log(f"\n{'='*60}")

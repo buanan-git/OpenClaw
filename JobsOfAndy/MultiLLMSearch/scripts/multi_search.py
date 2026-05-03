@@ -456,8 +456,9 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
             except Exception:
                 pass
             err_output = stderr_collector.get_output()
+            stage_timing = _extract_stage_timing(err_output)
             err_hint = f"\n最后日志: {err_output[-500:]}" if err_output else ""
-            return {"status": "error", "error": f"调用超时（{outer_timeout}秒）{err_hint}"}
+            return {"status": "error", "error": f"调用超时（{outer_timeout}秒）{err_hint}", "stage_timing": stage_timing}
 
         elapsed = asyncio.get_event_loop().time() - start_time
         output = stdout.decode("utf-8", errors="replace")
@@ -475,11 +476,17 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
 
         # 从输出中提取 ###RESULT### 标记的内容（llmchat_final 的输出格式）
         content = _extract_result_from_output(output)
+
+        # 从 stderr 提取各平台节点耗时（复用 llmchat_final 已有 [性能] 埋点）
+        stage_timing = _extract_stage_timing(err_output)
+        if stage_timing:
+            print(f"[{platform}] 节点耗时: {json.dumps({k: v for k, v in stage_timing.items() if k != '_raw'}, ensure_ascii=False)}")
+
         if content:
             # 检查是否为错误 JSON（复制按钮失败时 llmchat_final 保存的错误文件）
             if content.strip().startswith('{"error"') and "COPY_FAILED" in content:
-                return {"status": "error", "error": "COPY_FAILED: 页面响应已完成但复制按钮定位失败"}
-            return {"status": "done", "content": content}
+                return {"status": "error", "error": "COPY_FAILED: 页面响应已完成但复制按钮定位失败", "stage_timing": stage_timing}
+            return {"status": "done", "content": content, "stage_timing": stage_timing}
         else:
             # 没有结果标记，返回最后几行 stdout 作为原始输出
             lines = [l for l in output.strip().splitlines() if l.strip()]
@@ -488,19 +495,112 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
 
             # 增强错误信息：检查常见问题
             error_analysis = ""
-            if "COPY_FAILED" in output or "COPY_FAILED" in err_output:
+
+            # 优先解析 MONITOR 错误标记（llmchat_final 输出的结构化错误）
+            monitor_error = _extract_monitor_error(output, err_output)
+            if monitor_error:
+                error_analysis = monitor_error
+            elif "COPY_FAILED" in output or "COPY_FAILED" in err_output:
                 error_analysis = "\nCOPY_FAILED: 页面响应已完成但复制按钮定位失败"
             elif "BrokenPipeError" in err_output or "Broken pipe" in err_output:
                 error_analysis = "\n[诊断] 管道断开，可能是父进程异常退出或浏览器启动失败"
-            elif "连接失败" in err_output or "connect" in err_output.lower():
-                error_analysis = "\n[诊断] 浏览器连接失败，可能是CDP端口问题"
+            elif ("连接失败" in err_output or "connect" in err_output.lower()):
+                # 排除 Chrome verbose 日志中的 MCS/GCM 连接失败（--enable-logging 产生）
+                # 这类消息如 "Failed to connect to MCS endpoint" 是 Chrome 内部诊断信息，
+                # 并非 CDP 端口连接失败，需要排除误判。
+                # 但中文"连接失败"仍视为有效错误信号。
+                _has_real_connect = "连接失败" in err_output
+                if not _has_real_connect:
+                    _connect_lines = [l for l in err_output.splitlines()
+                                      if "connect" in l.lower() and "mcs" not in l.lower()
+                                      and "gcm" not in l.lower() and "endpoint" not in l.lower()]
+                    if _connect_lines:
+                        _has_real_connect = True
+                if _has_real_connect:
+                    error_analysis = "\n[诊断] 浏览器连接失败，可能是CDP端口问题"
             elif "启动失败" in err_output:
                 error_analysis = "\n[诊断] 浏览器启动失败"
 
-            return {"status": "error", "error": f"未找到结果标记{error_analysis}\n原始输出：\n{raw}{err_hint}"}
+            return {"status": "error", "error": f"未找到结果标记{error_analysis}\n原始输出：\n{raw}{err_hint}", "stage_timing": stage_timing}
     except Exception as e:
         print(f"[{platform}] 子进程异常: {type(e).__name__}: {e}")
         return {"status": "error", "error": f"{type(e).__name__}: {e}"}
+
+
+def _extract_stage_timing(err_output: str) -> dict:
+    """从 llmchat_final 的 stderr 中提取 [性能] 各节点耗时
+
+    复用 llmchat_final.py 已有的性能埋点标记（不新增埋点），解析格式：
+      [性能] xxx耗时: Nms
+      或  [性能] xxx耗时: Nms（后缀）
+
+    Returns:
+        {"input_locate_ms": N, "fill_submit_ms": N,
+         "wait_response_ms": N, "copy_find_ms": N,
+         "_raw": {"中文节点名": ms, ...}}   # _raw 包含所有原始标记
+    """
+    if not err_output:
+        return {}
+
+    import re
+    # 匹配 [性能] xxx耗时: Nms 或 [性能] xxx耗时: Nms（后缀）
+    pattern = re.compile(r'\[性能\]\s*(.+?)耗时:\s*(\d+)ms')
+    matches = pattern.findall(err_output)
+
+    if not matches:
+        return {}
+
+    # 按名称取最后一次出现的值（后续标记覆盖前面的）
+    raw = {}
+    for name, ms_str in matches:
+        try:
+            raw[name.strip()] = int(ms_str)
+        except ValueError:
+            pass
+
+    # 映射到 4 个标准阶段
+    stage_map = {
+        "输入框定位": "input_locate_ms",
+        "填写提交": "fill_submit_ms",
+        "等待响应": "wait_response_ms",
+        "复制按钮查找": "copy_find_ms",
+        "复制": "copy_find_ms",       # 部分平台简写
+        "复制按钮查找总": "copy_total_ms",
+    }
+
+    result = {"_raw": raw}
+    for cn_name, en_key in stage_map.items():
+        if cn_name in raw:
+            result[en_key] = raw[cn_name]
+
+    return result
+
+
+def _extract_monitor_error(output: str, err_output: str) -> str:
+    """从 llmchat_final 的 stdout 中提取 ###MONITOR### 错误标记，返回诊断信息
+
+    MONITOR 错误标记格式:
+      ###MONITOR###{"stage":"error","platform":"X","time":N,"error":"error_type"}
+
+    返回格式:
+      "\\n[诊断] MONITOR错误: error_type (耗时 Ns)"
+    或空字符串（无错误标记时）
+    """
+    combined = output + "\n" + err_output
+    import re
+    # 匹配 ###MONITOR###{"stage":"error",...}
+    monitor_pattern = re.compile(r'###MONITOR###\s*(\{(?:[^{}]|"(?:\\.|[^"\\])*")*\})')
+    for match in monitor_pattern.finditer(combined):
+        try:
+            data = json.loads(match.group(1))
+            if data.get("stage") == "error":
+                err_type = data.get("error", "unknown")
+                err_time = data.get("time", 0)
+                platform = data.get("platform", "?")
+                return f"\n[诊断] MONITOR:{platform} {err_type} (耗时 {err_time:.0f}s)"
+        except (json.JSONDecodeError, KeyError):
+            continue
+    return ""
 
 
 def _extract_result_from_output(output: str) -> Optional[str]:

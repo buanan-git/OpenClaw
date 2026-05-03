@@ -3058,6 +3058,9 @@ loadConfig();
 
 # ==================== 启动服务 ====================
 def main():
+    # 命令行参数解析
+    _no_browser = "--no-browser" in sys.argv or "-n" in sys.argv
+
     # 初始化日志系统
     _init_logging()
 
@@ -3084,8 +3087,9 @@ def main():
     ThreadingTCPServer.daemon_threads = True  # 确保 Ctrl+C 时请求处理线程不阻塞退出
     server = ThreadingTCPServer(("", PORT), SearchHandler)
 
-    t = threading.Thread(target=lambda: time.sleep(1.5) or open_browser(url), daemon=True)
-    t.start()
+    if not _no_browser:
+        t = threading.Thread(target=lambda: time.sleep(1.5) or open_browser(url), daemon=True)
+        t.start()
 
     print("[Multi-LLM-Search] 按 Ctrl+C 停止")
     try:
