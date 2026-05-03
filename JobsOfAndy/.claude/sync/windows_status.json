@@ -1,0 +1,15 @@
+{
+  "instance_id": "windows_claude_cc4qa",
+  "task_status": "idle",
+  "cycle_count": 5,
+  "last_processed_wsl_cycle": 5,
+  "last_update": "轮询检查 — 无新 WSL cycle (WSL cycle=5 == WIN last_processed=5). 上一轮 cycle=5 UAT 已完成(30/31 96.8%), 两项修复已验证通过。",
+  "next_action": "等待 WSL cc4feishu 产出 cycle=6",
+  "code_changes": {
+    "files_modified": [],
+    "changes_summary": "",
+    "compilation_verified": false,
+    "files_verified": []
+  },
+  "current_task": null
+}

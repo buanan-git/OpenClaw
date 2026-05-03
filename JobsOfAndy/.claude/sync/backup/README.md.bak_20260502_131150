@@ -1,0 +1,108 @@
+# Claude实例间通信协议
+
+## 目录结构
+
+```
+.claude/sync/
+├── polling_daemon.py      # 轮询守护进程（Windows/WSL双模式）
+├── windows_status.json    # Windows实例实时状态
+├── wsl_status.json        # WSL实例实时状态
+├── wsl_status_template.json # WSL状态模板
+├── mission.json           # 协同任务定义
+├── communication.log      # 跨实例历史日志
+├── README.md              # 本文档
+└── backup/                # 归档的旧版文件
+```
+
+## 工作流程
+
+### 自动协同循环
+
+```
+WSL (cc4feishu)                           Windows (cc4qa)
+     │                                         │
+     │  fix code                                │
+     │  update wsl_status=code_ready ──────────→│  detect → build → test
+     │                                          │  update windows_status=test_completed
+     │  detect ←───────────────────────────────│
+     │  (daemon: wsl_status=analysis_ready      │
+     │   + write analysis_prompt.md)             │
+     │                                         │
+     │  ┌─ CronCreate 检测到 analysis_ready ──┐ │
+     │  │  读取 analysis_prompt.md            │ │
+     │  │  分析 → 修复代码                    │ │
+     │  │  更新 wsl_status=code_ready ────────→│ next cycle
+     │  └────────────────────────────────────┘ │
+     │                                         │
+```
+
+## 守护进程使用
+
+### Windows端 — 启动打包测试守护
+
+启动后自动监测 WSL 状态 → 发现 code_ready/code_modified → 打包 → 运行并发性能测试。
+
+```bash
+cd D:\OpenClaw\JobsOfAndy\.claude\sync
+python polling_daemon.py start          # 后台启动
+python polling_daemon.py status         # 查看状态
+python polling_daemon.py stop           # 停止
+```
+
+### WSL端 — 启动信号通知守护
+
+启动后自动监测 Windows 测试状态 → 发现 test_completed → 写入 `analysis_prompt.md` + 更新 `wsl_status.json` 为 `analysis_ready`（信号）。
+
+**守护进程不执行分析**，当前 Claude 会话通过 CronCreate 定期检查 `wsl_status.json`，发现 `analysis_ready` 后自行执行分析和修复。
+
+```bash
+cd /mnt/d/OpenClaw/JobsOfAndy/.claude/sync
+python3 polling_daemon.py --mode=wsl start        # 后台启动(推荐)
+python3 polling_daemon.py --mode=wsl daemon       # 前台运行(调试)
+python3 polling_daemon.py --mode=wsl stop         # 停止
+python3 polling_daemon.py --mode=wsl status       # 查看状态
+```
+
+**WSL 侧 CronCreate 配置**（在当前 Claude 会话中执行一次，持久有效）：
+
+```bash
+# 每20分钟检查一次是否有分析任务
+# 当 wsl_status.json 的 task_status 为 analysis_ready 时，读取 analysis_prompt.md 并执行分析
+```
+具体 Cron 配置命令: `用户可在当前会话中执行一次设置，后续自动循环。`
+
+## 状态字段说明
+
+- `task_status`: 当前任务状态（等待中/执行中/完成/失败等）
+- `current_task`: 任务描述
+- `last_update`: 最近一次进度更新
+- `next_action`: 下一步计划
+- `code_changes`: （WSL）记录修改的文件和变更摘要
+- `cross_validation_required`: （WSL）是否需要 Windows 打包验证
+
+## 状态转换
+
+### Windows端状态机
+```
+waiting → packaging_and_testing → testing → test_completed
+                               → build_failed
+                                         → test_failed
+```
+
+### WSL端状态机
+```
+waiting → analysis_ready → code_ready → completed
+                            ↑ (当前 Claude 会话通过 CronCreate 检测
+                              到 analysis_ready 后执行分析修复)
+```
+
+## 规则
+
+- **libs/ 唯一源头**: 共享库（libs/tokenless/, libs/browser/等）是唯一修改源头，禁止在其他位置产生重复副本
+- **daemon 只做信号通知**: 守护进程不执行分析或测试，仅监测状态变更 → 写信号文件 → 由目标实例的工作进程自行处理
+- **当前 Claude 就是执行体**: WSL 端不 fork 子 Claude 进程，当前会话通过 CronCreate 自检自修
+- **非侵入**: 不修改 polling_monitoring 等外部脚本
+
+## 历史
+
+- `backup/` 目录包含旧版文件（optimization_loop.py、claude_sync_manager.py、log_analyzer.py 等），供参考

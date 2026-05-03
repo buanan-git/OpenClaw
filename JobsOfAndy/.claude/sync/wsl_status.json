@@ -1,0 +1,25 @@
+{
+  "instance_id": "wsl_claude_cc4feishu",
+  "task_status": "code_ready",
+  "cycle_count": 5,
+  "last_processed_win_cycle": 4,
+  "last_update": "cycle=5: 修复Windows cc4qa cycle=4根因分析确认的两个独立bug。Bug1: ensure_web_mode_platforms() hybrid芯片(DS/KM/CD)checked+api切换web模式时，用page.evaluate()直接设置className/data-mode避免onclick toggle副作用(checked+api→click→unchecked+web)。Bug2: get_platform_status()改用card.id提取config key(如card-DS→DS)替代header_text显示名(DeepSeek)，修复retry ID不匹配导致58/58全部'卡片不存在'。cycle=2的M1-M4(GM三连环+CD滚动)待WEB平台恢复后验证。",
+  "next_action": "等待Windows cc4qa执行build-and-test验证(cycle_count=5 > last_processed_wsl_cycle=4)",
+  "code_changes": {
+    "files_modified": [
+      "MultiLLMSearch/test/uat_playwright_test.py"
+    ],
+    "changes_summary": "cycle=5: (1) ensure_web_mode_platforms() hybrid chip mode切换改用JS evaluate直接设置DOM属性，避免onclick toggle导致chip unchecked; (2) get_platform_status()从card.id提取config key而非header display name，修复retry ID不匹配。两bug均被Windows cc4qa根因分析确认。",
+    "compilation_verified": true,
+    "files_verified": ["MultiLLMSearch/test/uat_playwright_test.py"]
+  },
+  "shared_data": {
+    "cycle5_fixes": {
+      "bug1_chip_toggle": "ensure_web_mode_platforms() L365-376: hybrid芯片checked+api→web模式切换改用page.evaluate()直接设置chip.className='chip checked mode-web'和data-mode='web'，同时更新显示文本[API]→[WEB]。避免Playwright chip.click()触发JS onclick toggle导致checked被取消。",
+      "bug2_retry_id": "get_platform_status() L267-279: 从card.id(card-DS→DS)提取config key替代header_text(DeepSeek)作为plat_code。retry_failed_platform()用config key查找#card-{key}，现在ID匹配。",
+      "expected_impact": "hybrid平台(DS/KM/CD)应从~7%恢复至正常水平；retry机制应对所有平台生效(不再58/58卡片不存在)；API-only 36/36应保持100%"
+    }
+  },
+  "timestamp": "2026-05-04T17:30:00+08:00",
+  "current_task": null
+}

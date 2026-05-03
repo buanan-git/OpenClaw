@@ -666,6 +666,10 @@ def _run_aggregate_thread(sid, agg_platform, agg_prompt_prefix=""):
                 suggestions = []
                 _add_log(sid, "aggregate", "建议生成超时（60秒），已跳过")
                 print("[聚合线程] generate_suggestions 超时，已跳过", flush=True)
+            except Exception as sug_e:
+                suggestions = []
+                _add_log(sid, "aggregate", f"建议生成失败（不影响聚合结果）: {type(sug_e).__name__}: {sug_e}")
+                print(f"[聚合线程] generate_suggestions 异常: {sug_e}", flush=True)
             with TASKS_LOCK:
                 if sid in TASKS:
                     TASKS[sid]["suggestions"] = suggestions
@@ -678,7 +682,11 @@ def _run_aggregate_thread(sid, agg_platform, agg_prompt_prefix=""):
         _add_log(sid, "aggregate", f"异常: {type(e).__name__}: {e}")
         with TASKS_LOCK:
             if sid in TASKS:
-                TASKS[sid]["aggregate"] = {"status": "error", "content": None, "error": str(e), "logs": TASKS[sid]["aggregate"].get("logs", [])}
+                # 如果聚合已完成（status == "done"），不覆盖结果
+                if TASKS[sid]["aggregate"].get("status") == "done":
+                    _add_log(sid, "aggregate", "聚合结果已就绪，忽略后续异常")
+                else:
+                    TASKS[sid]["aggregate"] = {"status": "error", "content": None, "error": str(e), "logs": TASKS[sid]["aggregate"].get("logs", [])}
         print(f"[聚合线程] 异常: {e}")
     finally:
         loop.close()

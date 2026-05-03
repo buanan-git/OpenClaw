@@ -10,7 +10,11 @@
       "DS",
       "KM",
       "GLM",
-      "CD"
+      "MM",
+      "CD",
+      "DS4P",
+      "DS4F",
+      "MIMO"
     ],
     "description_default_platforms": "默认选中的平台列表（API类平台默认选中，WEB类默认不选中）",
     "web_prompt_suffix": "（请以标准对话模式直接输出回答正文，禁止切换到文档生成、长文写作、深度思考等特殊模式）",
@@ -117,7 +121,56 @@
     "GM": {
       "name": "Gemini",
       "type": "web",
-      "url": "https://gemini.google.com/"
+      "url": "https://gemini.google.com/",
+      "timeout": 480
+    },
+    "DS4P": {
+      "name": "DeepSeek-V4-Pro",
+      "type": "api",
+      "url": "",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "DeepSeek-V4-Pro",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "DS4F": {
+      "name": "DeepSeek-V4-Flash",
+      "type": "api",
+      "url": "",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "DeepSeek-V4-Flash",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
+    },
+    "MIMO": {
+      "name": "MiMo-V2.5",
+      "type": "api",
+      "url": "",
+      "api_config": {
+        "base_url": "https://oneapi-comate.baidu-int.com/v1",
+        "api_endpoint": "/chat/completions",
+        "api_key": "sk-{your_api_key}",
+        "model": "MiMo-V2.5",
+        "timeout": 360,
+        "max_tokens": 16000,
+        "temperature": 0.7,
+        "response_path": "choices.0.message.content",
+        "request_format": "openai"
+      }
     }
   },
   "browser": {

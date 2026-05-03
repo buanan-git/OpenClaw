@@ -74,9 +74,9 @@ def main():
                 }))
                 return
 
-        # 简单检查
+        # 简单检查（仅后备：TokenSegmenter不可用时使用保守的Claude网关限制）
         estimated = estimate_tokens_simple(user_input)
-        if estimated > 72960:
+        if estimated > 82688:  # 保守值：97280 * 0.85
             num_segments = (estimated + 70000 - 1) // 70000
             message = f"⚠️ 输入文本可能过长：约{estimated:,} tokens。\n"
             message += f"建议分成{num_segments}段发送。"

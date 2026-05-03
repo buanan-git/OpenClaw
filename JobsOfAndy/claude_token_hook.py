@@ -121,9 +121,9 @@ def main():
             return
 
         # 估算token数并检查是否需要分段
-        model_name = "claude-opus-4-6"  # 默认模型
+        model_name = "claude-opus-4-6"  # 默认模型（claude系列，oneapi-comate网关限制97280）
         estimated_tokens = 0
-        safe_limit = 82688  # 默认安全限制 (97280 * 0.85)
+        safe_limit = 82688  # 保守默认值：97280 * 0.85（仅当 TokenSegmenter 不可用时的后备）
         needs_segment = False
 
         try:
@@ -154,7 +154,7 @@ def main():
                 if TOKEN_SEGMENTER_AVAILABLE:
                     safe_limit = TokenSegmenter.calculate_safe_limit(model_name)
                 else:
-                    safe_limit = 82688  # 默认值
+                    safe_limit = 82688  # 保守值：97280 * 0.85（后备，用于Claude系列）
             except:
                 safe_limit = 82688
 

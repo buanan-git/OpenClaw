@@ -61,8 +61,9 @@ def main():
             "创建claude_token_safe_sender.py - 安全API发送器",
             "统一安全边界至0.85（82688 tokens）"
         ],
-        "safe_token_limit": 82688,
-        "max_api_limit": 97280,
+        "safe_token_limit": 82688,       # Claude系列安全边界（97280 * 0.85）
+        "max_api_limit": 97280,          # 注意：此值仅适用于Claude系列（oneapi-comate网关限制）
+                                         # 其他模型上限：DS4F=384K, DS4P=203K, DS3.2=262K, Kimi=262K, GLM=160K, MM=260K
         "safety_margin": 0.85,
         "key_files": [
             "claude_token_hook.py",

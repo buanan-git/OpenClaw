@@ -174,8 +174,9 @@ class ClaudeAPISafeSender:
                 # 降级到简单逻辑
 
         # 后备方案：简单估算和分段
+        # 注意：不同模型的上下文窗口差异巨大（97K~384K），此处使用保守的 Claude 网关限制
         estimated = self.estimate_tokens_simple(text)
-        safe_limit = 82688  # 97280 * 0.85
+        safe_limit = 82688  # 保守值：97280 * 0.85（Claude 系列在 oneapi-comate 网关的限制）
 
         if estimated <= safe_limit:
             response = self.send_single_request(text, model_name)

@@ -57,12 +57,20 @@ API_TIMEOUT = 60         # API调用超时
 
 # ==================== Token分段配置 ====================
 TOKEN_LIMITS = {
-    # API网关限制为97280 tokens，安全边界0.85以留出余量（与token_segmenter.py保持一致）
-    "deepseek-v3.2": {"max_input": 97280, "safety_margin": 0.85},
-    "Kimi-K2.6": {"max_input": 97280, "safety_margin": 0.85},
-    "GLM-5.1": {"max_input": 97280, "safety_margin": 0.85},
-    "MiniMax-M2.7": {"max_input": 97280, "safety_margin": 0.85},
+    # 各模型上下文窗口上限（基于 2026-05-02 实测数据，与 token_segmenter.py 保持一致）
+    # Claude系列 - oneapi-comate网关限制 97280 tokens
     "claude-opus-4-6": {"max_input": 97280, "safety_margin": 0.85},
+    "claude-sonnet-4-6": {"max_input": 97280, "safety_margin": 0.85},
+    "claude-haiku-4-5": {"max_input": 97280, "safety_margin": 0.85},
+    # DeepSeek系列
+    "deepseek-v3.2": {"max_input": 262000, "safety_margin": 0.85},   # 字符级限制 393216 chars
+    "DeepSeek-V4-Pro": {"max_input": 203000, "safety_margin": 0.85},  # 实测 prompt_tokens cap ~202K
+    "DeepSeek-V4-Flash": {"max_input": 384000, "safety_margin": 0.85},  # 实测 prompt_tokens cap 384K
+    # 其他系列
+    "Kimi-K2.6": {"max_input": 262144, "safety_margin": 0.85},      # 显式拒绝
+    "GLM-5.1": {"max_input": 160000, "safety_margin": 0.85},        # 显式拒绝，error 1210
+    "MiniMax-M2.7": {"max_input": 260000, "safety_margin": 0.85},   # 显式拒绝，error 2013
+    # 默认保守值
     "default": {"max_input": 97280, "safety_margin": 0.85}
 }
 

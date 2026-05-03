@@ -18,27 +18,53 @@ import json
 class TokenSegmenter:
     """智能Token分段处理器"""
 
-    # 模型token限制配置（基于实测数据）
-    # 注意：API网关限制为97280 tokens，设置安全边界0.85以留出余量
+    # 模型token限制配置（基于 2026-05-02 实测数据）
+    # 注意：这些限制来自 oneapi-comate 网关的 per-model 配置，非统一限制。
+    # 各模型上下文窗口上限差异巨大（97K~384K），必须按模型分别配置。
+    # 实测方法：逐级增加输入长度，观察 API 返回的 finish_reason / error 确定精确上限。
     MODEL_LIMITS = {
-        "deepseek-v3.2": {"max_tokens": 97280, "safety_margin": 0.85},
-        "deepseek": {"max_tokens": 97280, "safety_margin": 0.85},
-        "Kimi-K2.6": {"max_tokens": 97280, "safety_margin": 0.85},
-        "kimi": {"max_tokens": 97280, "safety_margin": 0.85},
-        "GLM-5.1": {"max_tokens": 97280, "safety_margin": 0.85},
-        "glm": {"max_tokens": 97280, "safety_margin": 0.85},
-        "MiniMax-M2.7": {"max_tokens": 97280, "safety_margin": 0.85},
-        "minimax": {"max_tokens": 97280, "safety_margin": 0.85},
+        # === Claude系列 - oneapi-comate网关限制 97280 tokens ===
+        # Claude 原生支持 200K，但网关配置了较低的 97280 限制
         "claude-opus-4-6": {"max_tokens": 97280, "safety_margin": 0.85},
         "claude-sonnet-4-6": {"max_tokens": 97280, "safety_margin": 0.85},
         "claude-haiku-4-5": {"max_tokens": 97280, "safety_margin": 0.85},
-        "claude": {"max_tokens": 97280, "safety_margin": 0.85},
+        "claude": {"max_tokens": 97280, "safety_margin": 0.85},  # Claude系列通用catch-all
+
+        # === DeepSeek系列 ===
+        # V3.2: 网关字符级限制 393216 characters，约折合 262K tokens（显式拒绝，含错误提示）
+        "deepseek-v3.2": {"max_tokens": 262000, "safety_margin": 0.85},
+        # V4-Pro: 实测 prompt_tokens cap ~202,746（静默截断，response content=None）
+        "DeepSeek-V4-Pro": {"max_tokens": 203000, "safety_margin": 0.85},
+        # V4-Flash: 实测 prompt_tokens cap 383,994 ≈ 384K（静默截断，completion 为 0）
+        "DeepSeek-V4-Flash": {"max_tokens": 384000, "safety_margin": 0.85},
+        "deepseek": {"max_tokens": 262000, "safety_margin": 0.85},  # DeepSeek系列通用catch-all
+
+        # === Kimi系列 ===
+        # K2.6: 实测上限 262144 tokens（显式拒绝，超过返回 400 错误）
+        "Kimi-K2.6": {"max_tokens": 262144, "safety_margin": 0.85},
+        "kimi": {"max_tokens": 262144, "safety_margin": 0.85},  # Kimi系列通用catch-all
+
+        # === GLM系列 ===
+        # GLM-5.1: 实测上限 ~160K tokens（显式拒绝，error code 1210）
+        "GLM-5.1": {"max_tokens": 160000, "safety_margin": 0.85},
+        "glm": {"max_tokens": 160000, "safety_margin": 0.85},  # GLM系列通用catch-all
+
+        # === MiniMax系列 ===
+        # M2.7: 实测上限 ~260K tokens（显式拒绝，error code 2013）
+        "MiniMax-M2.7": {"max_tokens": 260000, "safety_margin": 0.85},
+        "minimax": {"max_tokens": 260000, "safety_margin": 0.85},  # MiniMax系列通用catch-all
+
+        # === MiMo系列 ===
+        # V2.5: 推测 128K tokens（未实测，保守值）
+        "MiMo-V2.5": {"max_tokens": 128000, "safety_margin": 0.85},
+
+        # === 默认保守值（对标 Claude 的网关限制） ===
         "default": {"max_tokens": 97280, "safety_margin": 0.85}
     }
 
     # 分段配置
     SEGMENT_CONFIG = {
-        "max_tokens_per_segment": 80000,  # 每段最大token数
+        "max_tokens_per_segment": 120000,  # 每段最大token数（受模型safe_limit限制，Claude约82K，DS4F约326K）
         "overlap_tokens": 500,           # 段间重叠token数
         "min_segment_tokens": 1000,      # 最小段token数
         "prefer_boundary_chars": [". ", "。", "! ", "！", "? ", "？", "\n\n", "\n", " "]

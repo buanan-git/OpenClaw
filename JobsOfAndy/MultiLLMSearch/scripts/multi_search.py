@@ -10,6 +10,7 @@ multi_search.py — 多平台并发搜索核心逻辑
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -295,6 +296,33 @@ class _StderrCollector:
         return "\n".join(self.lines)
 
 
+def _kill_process_subtree(pid: int):
+    """Kill a process and all its descendants (targeting Chrome orphans left by Playwright).
+
+    On timeout, proc.kill() only kills the Python wrapper subprocess but NOT the
+    Chrome subprocesses it spawned via Playwright. This produces zombie Chrome
+    processes that accumulate across rounds and exhaust CDP ports 9222-9299.
+    """
+    try:
+        if sys.platform == "win32":
+            # /T flag terminates the entire process tree (parent + all children)
+            subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(pid)],
+                capture_output=True, timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+        else:
+            # Linux: kill children first via pkill, then parent
+            subprocess.run(['pkill', '-P', str(pid)], capture_output=True, timeout=5)
+            time.sleep(0.5)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    except Exception:
+        pass
+
+
 async def _call_web_platform_subprocess(platform: str, prompt: str,
                                          state_file: str, data_dir: str,
                                          search_id: str = None,
@@ -423,7 +451,7 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
             stdout_task.cancel()
             stderr_task.cancel()
             try:
-                proc.kill()
+                _kill_process_subtree(proc.pid)
                 await asyncio.wait_for(proc.wait(), timeout=5)
             except Exception:
                 pass
@@ -436,6 +464,14 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
         err_output = stderr_collector.get_output()
 
         print(f"[{platform}] 子进程结束, exit_code={proc.returncode}, 耗时={elapsed:.1f}s, stdout={len(output)}字符")
+
+        # 清理子进程树（Chrome僵尸进程回收）
+        # 正常退出时 proc.returncode 已设置，但 llmchat_final.py 可能因异常退出
+        # 而遗留 Chrome 子进程；进程树杀可安全清理这些孤儿
+        try:
+            _kill_process_subtree(proc.pid)
+        except Exception:
+            pass
 
         # 从输出中提取 ###RESULT### 标记的内容（llmchat_final 的输出格式）
         content = _extract_result_from_output(output)
