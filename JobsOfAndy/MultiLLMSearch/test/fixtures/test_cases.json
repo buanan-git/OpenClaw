@@ -1,0 +1,92 @@
+[
+  {
+    "id": "F01",
+    "category": "基础功能",
+    "scenario": "简单问答",
+    "prompt": "简述潍柴动力的主要业务",
+    "platforms": ["DS", "DB", "KM", "QW"],
+    "expected_characteristics": ["业务描述", "收入构成", "主要产品"],
+    "weight": 0.1,
+    "timeout": 60
+  },
+  {
+    "id": "F02",
+    "category": "基础功能",
+    "scenario": "多平台对比",
+    "prompt": "请介绍Python编程语言的主要特点",
+    "platforms": ["DS", "DB", "KM", "QW", "GPT", "GM"],
+    "expected_characteristics": ["语法简洁", "解释型语言", "动态类型", "广泛应用"],
+    "weight": 0.15,
+    "timeout": 90
+  },
+  {
+    "id": "F03",
+    "category": "聚合功能",
+    "scenario": "多平台聚合分析",
+    "prompt": "请详细分析潍柴动力在新能源领域的战略布局，包括技术研发、产品规划和市场拓展等方面",
+    "platforms": ["DS", "DB", "KM", "QW"],
+    "expected_characteristics": ["结构化分析", "多维度对比", "具体数据", "战略建议"],
+    "weight": 0.3,
+    "timeout": 120
+  },
+  {
+    "id": "F04",
+    "category": "聚合功能",
+    "scenario": "财报分析聚合",
+    "prompt": "潍柴动力2024年财报要点",
+    "platforms": ["DS", "DB", "KM", "QW"],
+    "expected_characteristics": ["财务数据", "营收分析", "利润情况", "未来展望"],
+    "weight": 0.2,
+    "timeout": 90
+  },
+  {
+    "id": "P01",
+    "category": "页面场景",
+    "scenario": "短响应测试",
+    "prompt": "你好",
+    "platforms": ["QW"],
+    "expected_characteristics": ["问候回应", "简短回答"],
+    "weight": 0.05,
+    "timeout": 30
+  },
+  {
+    "id": "P02",
+    "category": "页面场景",
+    "scenario": "长响应测试",
+    "prompt": "请详细分析潍柴动力从成立至今的发展历程，包括重要里程碑、战略转型、技术创新等方面，不少于2000字",
+    "platforms": ["DS"],
+    "expected_characteristics": ["历史脉络", "详细描述", "结构化内容"],
+    "weight": 0.1,
+    "timeout": 180
+  },
+  {
+    "id": "P03",
+    "category": "页面场景",
+    "scenario": "代码响应测试",
+    "prompt": "请用Python写一个计算斐波那契数列的函数",
+    "platforms": ["QW"],
+    "expected_characteristics": ["代码块", "函数定义", "示例"],
+    "weight": 0.05,
+    "timeout": 60
+  },
+  {
+    "id": "B01",
+    "category": "边界测试",
+    "scenario": "超长输入",
+    "prompt": "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。" + "请详细分析。这句话重复多次以测试超长输入。",
+    "platforms": ["QW"],
+    "expected_characteristics": ["处理成功", "适当响应"],
+    "weight": 0.03,
+    "timeout": 60
+  },
+  {
+    "id": "B02",
+    "category": "边界测试",
+    "scenario": "特殊字符",
+    "prompt": "测试换行符\\n制表符\\t回车符和特殊符号@#$%^&*()",
+    "platforms": ["QW"],
+    "expected_characteristics": ["正常处理", "无错误"],
+    "weight": 0.02,
+    "timeout": 60
+  }
+]
