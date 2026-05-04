@@ -1,267 +1,292 @@
 {
-  "timestamp": "2026-05-04T00:19:45.275277",
+  "timestamp": "2026-05-04T10:18:25.938446",
   "test_type": "UAT_WEB_MODE_PLAYWRIGHT",
   "summary": {
     "total_tests": 27,
-    "successful_tests": 22,
-    "success_rate": 81.5,
+    "successful_tests": 25,
+    "success_rate": 92.6,
     "aggregate_success": 3,
     "total_aggregates": 3,
     "rounds": 1,
     "prompts": 15,
     "platforms": [
       "DB",
-      "GPT",
       "GLM",
-      "GM",
       "DS",
-      "MIMO",
-      "KM",
+      "GM",
       "CD",
-      "QW"
-    ]
+      "GPT",
+      "QW",
+      "KM",
+      "MIMO"
+    ],
+    "effective_baselines": {
+      "CD": {
+        "avg_ms": 9114,
+        "all_ms": [
+          8871,
+          9357
+        ],
+        "count": 2
+      },
+      "DB": {
+        "avg_ms": 7810,
+        "all_ms": [
+          8011,
+          7918,
+          7500
+        ],
+        "count": 3
+      },
+      "DS": {
+        "avg_ms": 2947,
+        "all_ms": [
+          3130,
+          2918,
+          2792
+        ],
+        "count": 3
+      },
+      "GM": {
+        "avg_ms": 14991,
+        "all_ms": [
+          17293,
+          12689
+        ],
+        "count": 2
+      },
+      "GPT": {
+        "avg_ms": 13941,
+        "all_ms": [
+          13673,
+          14287,
+          13864
+        ],
+        "count": 3
+      },
+      "KM": {
+        "avg_ms": 3862,
+        "all_ms": [
+          3974,
+          3733,
+          3880
+        ],
+        "count": 3
+      },
+      "QW": {
+        "avg_ms": 15747,
+        "all_ms": [
+          25886,
+          11251,
+          10103
+        ],
+        "count": 3
+      }
+    }
   },
   "rounds": {
     "round_1": {
-      "ml_algo": {
-        "search_id": "playwright_ui_test",
-        "prompt": "请详细说明机器学习的主要算法类型、应用场景和优缺点，不少于300字",
-        "platform_results": {
-          "GLM": {
-            "status": "done",
-            "content_length": 1442,
-            "elapsed": 55.9
-          },
-          "MIMO": {
-            "status": "done",
-            "content_length": 2742,
-            "elapsed": 10.4
-          },
-          "DS": {
-            "status": "done",
-            "content_length": 889,
-            "elapsed": 50.6
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 1112,
-            "elapsed": 82.8
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 1306,
-            "elapsed": 86.4
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 1145,
-            "elapsed": 93.0
-          },
-          "GM": {
-            "status": "done",
-            "content_length": 1049,
-            "elapsed": 110.8
-          },
-          "CD": {
-            "status": "error",
-            "content_length": 0,
-            "elapsed": 0,
-            "error": "生成中: 生成中...（192秒）"
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 826,
-            "elapsed": 77.7
-          }
-        },
-        "aggregate": {
-          "status": "done",
-          "content_length": 23,
-          "elapsed": 3.1
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 10.97,
-            "since_start_s": 10.97
-          },
-          "search_clicked": {
-            "delta_s": 0.929,
-            "since_start_s": 11.9
-          },
-          "first_card_appeared": {
-            "delta_s": 1.32,
-            "since_start_s": 13.219
-          },
-          "all_platforms_done": {
-            "delta_s": 270.245,
-            "since_start_s": 283.465
-          },
-          "aggregation_done": {
-            "delta_s": 9.766,
-            "since_start_s": 293.231
-          },
-          "total_s": 293.5,
-          "platforms": {
-            "GLM": 55.9,
-            "MIMO": 10.4,
-            "DS": 50.6,
-            "KM": 82.8,
-            "QW": 86.4,
-            "DB": 93.0,
-            "GM": 110.8,
-            "CD": 0,
-            "GPT": 77.7
-          },
-          "platform_stage_timing": {}
-        }
-      },
       "climate_change": {
-        "search_id": "playwright_ui_test",
+        "search_id": "686205eb",
         "prompt": "全球变暖的主要原因是什么？我们每个人可以做什么来减少碳排放？",
         "platform_results": {
           "MIMO": {
             "status": "done",
-            "content_length": 731,
-            "elapsed": 7.2
+            "content_length": 669,
+            "elapsed": 3.3
           },
           "DS": {
             "status": "done",
-            "content_length": 820,
-            "elapsed": 35.2
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 662,
-            "elapsed": 42.2
+            "content_length": 591,
+            "elapsed": 42.3
           },
           "GLM": {
             "status": "done",
-            "content_length": 1536,
-            "elapsed": 56.5
+            "content_length": 1609,
+            "elapsed": 45.7
           },
-          "DB": {
+          "CD": {
             "status": "done",
-            "content_length": 653,
-            "elapsed": 64.5
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 838,
-            "elapsed": 64.5
+            "content_length": 575,
+            "elapsed": 70.0
           },
           "GPT": {
             "status": "done",
-            "content_length": 710,
-            "elapsed": 81.3
+            "content_length": 96,
+            "elapsed": 70.0
           },
-          "CD": {
-            "status": "error",
-            "content_length": 0,
-            "elapsed": 0,
-            "error": "生成中: 生成中...（132秒）"
+          "KM": {
+            "status": "done",
+            "content_length": 1017,
+            "elapsed": 55.4
+          },
+          "QW": {
+            "status": "done",
+            "content_length": 840,
+            "elapsed": 76.8
+          },
+          "DB": {
+            "status": "done",
+            "content_length": 411,
+            "elapsed": 80.1
           },
           "GM": {
-            "status": "error",
-            "content_length": 0,
-            "elapsed": 0,
-            "error": "生成中: 生成中...（134秒）"
+            "status": "done",
+            "content_length": 845,
+            "elapsed": 80.1
           }
         },
         "aggregate": {
           "status": "done",
           "content_length": 23,
-          "elapsed": 3.6
+          "elapsed": 3.2
         },
         "monitors": [],
         "node_timing": {
           "start": 0.0,
           "typing_done": {
-            "delta_s": 27.849,
-            "since_start_s": 27.849
+            "delta_s": 11.329,
+            "since_start_s": 11.329
           },
           "search_clicked": {
-            "delta_s": 1.154,
-            "since_start_s": 29.003
+            "delta_s": 0.955,
+            "since_start_s": 12.284
           },
           "first_card_appeared": {
-            "delta_s": 1.38,
-            "since_start_s": 30.383
+            "delta_s": 1.526,
+            "since_start_s": 13.81
           },
           "all_platforms_done": {
-            "delta_s": 134.871,
-            "since_start_s": 165.254
+            "delta_s": 139.105,
+            "since_start_s": 152.915
           },
           "aggregation_done": {
-            "delta_s": 12.599,
-            "since_start_s": 177.853
+            "delta_s": 7.83,
+            "since_start_s": 160.745
           },
-          "total_s": 180.0,
+          "total_s": 161.7,
           "platforms": {
-            "MIMO": 7.2,
-            "DS": 35.2,
-            "KM": 42.2,
-            "GLM": 56.5,
-            "DB": 64.5,
-            "QW": 64.5,
-            "GPT": 81.3,
-            "CD": 0,
-            "GM": 0
+            "MIMO": 3.3,
+            "DS": 42.3,
+            "GLM": 45.7,
+            "CD": 70.0,
+            "GPT": 70.0,
+            "KM": 55.4,
+            "QW": 76.8,
+            "DB": 80.1,
+            "GM": 80.1
           },
-          "platform_stage_timing": {}
+          "platform_stage_timing": {
+            "DS": {
+              "input_locate_ms": 128,
+              "fill_submit_ms": 2735,
+              "wait_response_ms": 10998,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 267
+            },
+            "KM": {
+              "input_locate_ms": 339,
+              "fill_submit_ms": 2706,
+              "wait_response_ms": 14423,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 929
+            },
+            "CD": {
+              "input_locate_ms": 1453,
+              "fill_submit_ms": 5229,
+              "wait_response_ms": 21819,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 2189
+            },
+            "DB": {
+              "input_locate_ms": 177,
+              "fill_submit_ms": 3381,
+              "wait_response_ms": 36676,
+              "copy_find_ms": 4453
+            },
+            "QW": {
+              "input_locate_ms": 107,
+              "fill_submit_ms": 5569,
+              "wait_response_ms": 22002,
+              "detection_overhead_ms": 14786,
+              "copy_find_ms": 5424
+            },
+            "GPT": {
+              "input_locate_ms": 86,
+              "fill_submit_ms": 9935,
+              "wait_response_ms": 11324,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 3652
+            },
+            "GM": {
+              "input_locate_ms": 1008,
+              "fill_submit_ms": 10958,
+              "wait_response_ms": 12762,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 5327,
+              "copy_total_ms": 5104
+            }
+          }
+        },
+        "effective_baselines": {
+          "CD": 8871,
+          "DB": 8011,
+          "DS": 3130,
+          "GM": 17293,
+          "GPT": 13673,
+          "KM": 3974,
+          "QW": 25886
         }
       },
-      "fitness_tips": {
-        "search_id": "playwright_ui_test",
-        "prompt": "初学者如何开始跑步锻炼？请给出训练计划和注意事项",
+      "interview_tips": {
+        "search_id": "c85770fa",
+        "prompt": "软件工程师面试如何准备？请列出常见面试题类型和准备方法",
         "platform_results": {
           "MIMO": {
             "status": "done",
-            "content_length": 2033,
-            "elapsed": 10.1
-          },
-          "GLM": {
-            "status": "done",
-            "content_length": 1668,
-            "elapsed": 49.3
+            "content_length": 4640,
+            "elapsed": 10.4
           },
           "DS": {
             "status": "done",
-            "content_length": 1272,
-            "elapsed": 59.7
+            "content_length": 1081,
+            "elapsed": 29.9
           },
-          "KM": {
+          "CD": {
             "status": "done",
-            "content_length": 810,
-            "elapsed": 62.8
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 930,
-            "elapsed": 82.0
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 790,
-            "elapsed": 82.0
+            "content_length": 822,
+            "elapsed": 51.2
           },
           "DB": {
             "status": "done",
-            "content_length": 627,
-            "elapsed": 99.6
+            "content_length": 557,
+            "elapsed": 54.8
           },
-          "CD": {
-            "status": "error",
-            "content_length": 0,
-            "elapsed": 0,
-            "error": "生成中: 生成中...（126秒）"
+          "GPT": {
+            "status": "done",
+            "content_length": 1174,
+            "elapsed": 54.8
+          },
+          "GLM": {
+            "status": "done",
+            "content_length": 2596,
+            "elapsed": 68.2
+          },
+          "QW": {
+            "status": "done",
+            "content_length": 1897,
+            "elapsed": 78.1
+          },
+          "KM": {
+            "status": "done",
+            "content_length": 1552,
+            "elapsed": 95.7
           },
           "GM": {
             "status": "error",
             "content_length": 0,
-            "elapsed": 0,
-            "error": "生成中: 生成中...（128秒）"
+            "elapsed": 8.2,
+            "error": "未找到结果标记 原始输出： [等待新内容] 新增内容 0 字符，继续等待新内容写入 DOM... [等待新内容] 新增内容 0 字符，继续等待新内容写入 DOM... [等待新内容] 新增内容 0 字符，继续等待新内容写入 DOM... [等待新内容] 新增内容 0 字符，继续等待新内容写入 DOM... [等待新内容] 新增内容 0 字符，继续等待新内容写入 DOM... [等待新内容] 新增内"
           }
         },
         "aggregate": {
@@ -273,38 +298,229 @@
         "node_timing": {
           "start": 0.0,
           "typing_done": {
-            "delta_s": 23.333,
-            "since_start_s": 23.333
+            "delta_s": 8.458,
+            "since_start_s": 8.458
           },
           "search_clicked": {
-            "delta_s": 0.594,
-            "since_start_s": 23.927
+            "delta_s": 0.739,
+            "since_start_s": 9.196
           },
           "first_card_appeared": {
-            "delta_s": 1.953,
-            "since_start_s": 25.88
+            "delta_s": 1.485,
+            "since_start_s": 10.681
           },
           "all_platforms_done": {
-            "delta_s": 127.201,
-            "since_start_s": 153.081
+            "delta_s": 170.457,
+            "since_start_s": 181.138
           },
           "aggregation_done": {
-            "delta_s": 9.839,
-            "since_start_s": 162.92
+            "delta_s": 7.685,
+            "since_start_s": 188.823
           },
-          "total_s": 163.3,
+          "total_s": 189.5,
           "platforms": {
-            "MIMO": 10.1,
-            "GLM": 49.3,
-            "DS": 59.7,
-            "KM": 62.8,
-            "QW": 82.0,
-            "GPT": 82.0,
-            "DB": 99.6,
-            "CD": 0,
-            "GM": 0
+            "MIMO": 10.4,
+            "DS": 29.9,
+            "CD": 51.2,
+            "DB": 54.8,
+            "GPT": 54.8,
+            "GLM": 68.2,
+            "QW": 78.1,
+            "KM": 95.7,
+            "GM": 8.2
           },
-          "platform_stage_timing": {}
+          "platform_stage_timing": {
+            "DS": {
+              "input_locate_ms": 84,
+              "fill_submit_ms": 2685,
+              "wait_response_ms": 17158,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 149
+            },
+            "KM": {
+              "input_locate_ms": 119,
+              "fill_submit_ms": 2640,
+              "wait_response_ms": 80357,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 974
+            },
+            "CD": {
+              "input_locate_ms": 1482,
+              "fill_submit_ms": 5705,
+              "wait_response_ms": 21916,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 2170
+            },
+            "DB": {
+              "input_locate_ms": 171,
+              "fill_submit_ms": 4025,
+              "wait_response_ms": 27743,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 3722
+            },
+            "QW": {
+              "input_locate_ms": 139,
+              "fill_submit_ms": 5990,
+              "wait_response_ms": 42724,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 5122
+            },
+            "GPT": {
+              "input_locate_ms": 200,
+              "fill_submit_ms": 10291,
+              "wait_response_ms": 11254,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 3796
+            },
+            "GM": {
+              "input_locate_ms": 1074,
+              "fill_submit_ms": 11615
+            }
+          }
+        },
+        "effective_baselines": {
+          "CD": 9357,
+          "DB": 7918,
+          "DS": 2918,
+          "GM": 12689,
+          "GPT": 14287,
+          "KM": 3733,
+          "QW": 11251
+        }
+      },
+      "ai_intro": {
+        "search_id": "c0018feb",
+        "prompt": "简述人工智能",
+        "platform_results": {
+          "MIMO": {
+            "status": "done",
+            "content_length": 659,
+            "elapsed": 3.3
+          },
+          "DS": {
+            "status": "done",
+            "content_length": 322,
+            "elapsed": 16.8
+          },
+          "KM": {
+            "status": "done",
+            "content_length": 657,
+            "elapsed": 30.3
+          },
+          "GLM": {
+            "status": "done",
+            "content_length": 1362,
+            "elapsed": 37.2
+          },
+          "GPT": {
+            "status": "done",
+            "content_length": 269,
+            "elapsed": 60.3
+          },
+          "QW": {
+            "status": "done",
+            "content_length": 961,
+            "elapsed": 83.0
+          },
+          "CD": {
+            "status": "error",
+            "content_length": 0,
+            "elapsed": 240.5,
+            "error": "未找到结果标记 [诊断] MONITOR:Claude login_failed (耗时 357s) 原始输出： [ConfigLoader] is_frozen=False [ConfigLoader] sys.executable=C:\\Program Files\\Python312\\python.exe [ConfigLoader] 模块ID: 2288962714096, 实例ID: 22"
+          },
+          "DB": {
+            "status": "done",
+            "content_length": 167,
+            "elapsed": 216.5
+          },
+          "GM": {
+            "status": "done",
+            "content_length": 772,
+            "elapsed": 0.1
+          }
+        },
+        "aggregate": {
+          "status": "done",
+          "content_length": 23,
+          "elapsed": 3.1
+        },
+        "monitors": [],
+        "node_timing": {
+          "start": 0.0,
+          "typing_done": {
+            "delta_s": 5.869,
+            "since_start_s": 5.869
+          },
+          "search_clicked": {
+            "delta_s": 1.721,
+            "since_start_s": 7.59
+          },
+          "first_card_appeared": {
+            "delta_s": 1.678,
+            "since_start_s": 9.268
+          },
+          "all_platforms_done": {
+            "delta_s": 622.405,
+            "since_start_s": 631.674
+          },
+          "aggregation_done": {
+            "delta_s": 7.977,
+            "since_start_s": 639.651
+          },
+          "total_s": 640.3,
+          "platforms": {
+            "MIMO": 3.3,
+            "DS": 16.8,
+            "KM": 30.3,
+            "GLM": 37.2,
+            "GPT": 60.3,
+            "QW": 83.0,
+            "CD": 240.5,
+            "DB": 216.5,
+            "GM": 0.1
+          },
+          "platform_stage_timing": {
+            "DS": {
+              "input_locate_ms": 105,
+              "fill_submit_ms": 2577,
+              "wait_response_ms": 7024,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 110
+            },
+            "KM": {
+              "input_locate_ms": 127,
+              "fill_submit_ms": 2663,
+              "wait_response_ms": 15236,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 1090
+            },
+            "DB": {
+              "input_locate_ms": 155,
+              "fill_submit_ms": 3164,
+              "wait_response_ms": 190459,
+              "copy_find_ms": 4181
+            },
+            "QW": {
+              "input_locate_ms": 79,
+              "fill_submit_ms": 5208,
+              "wait_response_ms": 44787,
+              "copy_find_ms": 4816
+            },
+            "GPT": {
+              "input_locate_ms": 100,
+              "fill_submit_ms": 10073,
+              "wait_response_ms": 9637,
+              "detection_overhead_ms": 0,
+              "copy_find_ms": 3691
+            }
+          }
+        },
+        "effective_baselines": {
+          "DB": 7500,
+          "DS": 2792,
+          "GPT": 13864,
+          "KM": 3880,
+          "QW": 10103
         }
       }
     }

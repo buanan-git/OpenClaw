@@ -13,7 +13,7 @@ This repository contains multiple Python automation tools for Baidu internal use
 - **DevManagementPlatform/**: Web frontend for development management
 - **msgCenter/**: Simple web frontend for messaging
 
-The repository also includes a **multi-Claude instance collaboration system** for coordinated development/testing between Windows and WSL environments, with integrated **token limit management** tools to handle Claude API's 97280 token input restriction.
+The repository also includes a **multi-Claude instance collaboration system** for coordinated development/testing between two Windows Claude instances (cc4dev + cc4qa), with integrated **token limit management** tools to handle Claude API's 97280 token input restriction.
 
 ## Shared Modules (`libs/`)
 
@@ -160,9 +160,82 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 
 ## Testing
 
-### MultiLLMSearch Test Suite
+### 测试类型
 
-The comprehensive test runner (`test/test_runner.py`) includes:
+本项目只使用一套**UAT功能测试**脚本 `test/uat_playwright_test.py`，包含两种运行模式：
+
+| 模式 | 触发条件 | 轮数 | 超时策略 | 用途 |
+|------|---------|------|---------|------|
+| **正常模式（综合回归测试）** | cc4dev提交 `cycle_type: "normal"` | 1轮（`--rounds 1`） | 固定超时 160s（`PLATFORM_TIMEOUT`） | 全面回归验证、性能基线统计 |
+| **功能性修复模式（Fix Mode）** | cc4dev提交 `cycle_type: "fix"`（默认） | 1轮（`--rounds 1`） | 动态超时：短60s/中120s/长180s（`PROMPT_LENGTH_TIMEOUT`） | 有明确功能性bug要修复的迭代周期 |
+
+两种模式均自动采集 **Step1-Step5 粒度阶段耗时数据**，输出到 `uat_web_mode_report.json` 的 `node_timing` 节点，数据直接用于性能基线统计和回归检测，无需独立性能测试脚本。
+
+#### Step1-Step5 阶段耗时定义
+
+| 阶段 | 对应 `node_timing` 标记 | 含义 |
+|------|------------------------|------|
+| Step1 | `typing_done` | 定位输入框 → 完成 prompt 输入并提交 |
+| Step2 | `search_clicked` | 点击搜索按钮 |
+| Step3 | `first_card_appeared` | 首个平台卡片出现（LLM开始返回） |
+| Step4 | `all_platforms_done` | 全部平台完成（done/error） |
+| Step5 | `aggregation_done` | 聚合完成 |
+
+#### 平台排除/包含规则
+
+- **CD**: **已恢复** — 流控解除，纳入正式统计数据
+- **GM**: **已恢复** — 纳入正式统计数据
+- **QW**: CDP端口问题修复后纳入（持续监控）
+- 规则配置在 `windows_status.json` 的 `user_instructions` 中
+
+---
+
+### 自动模式切换机制
+
+`cron_uat_check.py` 在检测到新 cycle 时，读取 `wsl_status.json` 的 `cycle_type` 字段自动决策：
+
+```json
+// wsl_status.json
+{
+  "cycle_type": "fix",     // "fix"=功能性修复模式, "normal"=正常模式
+  "task_status": "code_ready",
+  "cycle_count": 15,
+  ...
+}
+```
+
+- cc4dev 在提交 `code_ready` 时设置 `cycle_type` 字段
+- cc4qa 读取后自动选对应的超时策略，无需手动干预
+- 当 `cycle_type` 缺失时默认使用 fix 模式（向后兼容）
+
+### 有效基线定义（性能测量核心指标）
+
+有效基线 = 排除 LLM 平台响应时间后的 3 段关键阶段耗时合计，每个平台独立计算：
+
+| 阶段 | 来源 | 含义 | 优化空间 |
+|------|------|------|---------|
+| **第1段: 输入提交** | `input_locate_ms` + `fill_submit_ms` | 定位输入框、输入prompt、提交 | 小（页面DOM稳定后基本固定） |
+| **第2段: 检测判定** | `detection_overhead_ms` | LLM响应完成后，程序监测并判定响应结束的耗时 | 中（轮询间隔、稳定窗口可调） |
+| **第3段: 复制操作** | `copy_find_ms` | 定位并点击"复制"按钮的耗时 | **大**（坐标记忆、DOM查找策略） |
+
+**有效基线公式**：`effective_baseline_ms = input_locate_ms + fill_submit_ms + detection_overhead_ms + copy_find_ms`
+
+**排除项**：`wait_response_ms`（LLM 平台实际响应时间）— 受 prompt 长短和平台性能影响，不能反映工具自身效率。
+
+**性能优化目标**：在功能稳定基础上，有效基线提升 20%。
+
+**数据位置**：`uat_web_mode_report.json` → `summary.effective_baselines.{platform}.avg_ms`（跨轮次平均值），每轮原始值在 `rounds.{round}.{prompt}.effective_baselines.{platform}`。
+
+用法示例：
+```bash
+# 手动指定模式（覆盖自动检测）
+python test/uat_playwright_test.py --fix-mode
+python test/uat_playwright_test.py                # 正常模式（默认固定超时160s）
+```
+
+### 综合测试套件（test_runner.py）
+
+`test/test_runner.py` 包含补充测试套件（非UAT，手动触发）：
 
 - **Functional tests (F-series)**: Basic search, aggregation, knowledge base saving
 - **Boundary tests (B-series)**: Long/special inputs, empty prompts
@@ -170,84 +243,11 @@ The comprehensive test runner (`test/test_runner.py`) includes:
 - **Page scenarios (P-series)**: Short/long/special responses
 - **User operations (U-series)**: Continuous requests, retries
 - **Exception tests (E-series)**: Timeouts, failure retries
-- **Performance tests (P-series)**: Response time benchmarking
 
-Run all tests:
 ```bash
 cd MultiLLMSearch
 python test/test_runner.py
 ```
-
-### Performance Benchmarking
-
-The test runner includes performance baselines for each platform:
-
-| Platform | Total Time Baseline | Notes |
-|----------|-------------------|-------|
-| DS (DeepSeek) | 45s | API/WEB hybrid |
-| DB (豆包) | 60s | WEB-only |
-| KM (Kimi) | 55s | API/WEB hybrid |
-| QW (千问) | 40s | WEB-only |
-| GPT | 50s | WEB-only |
-| GM (Gemini) | 52s | WEB-only |
-
-#### Enhanced Performance Testing
-The `test_runner.py` has been enhanced with a `PerformanceTestRunner` subclass that provides:
-
-1. **Granular stage timing** (step1-step5 definitions):
-   - step1: Request submission and initial processing
-   - step2: Platform-specific request/response segmentation
-   - step3: LLM processing time
-   - step4: Result extraction and copy operations
-   - step5: Aggregation and final output
-
-2. **Performance test cases (P-series)**:
-   - P01: Web mode performance test (all platforms)
-   - P02: API mode performance comparison
-   - P03: Browser initialization and reuse efficiency
-   - P04: Copy button coordinate memory speed
-   - P05: Multi-platform concurrent response analysis
-
-3. **Benchmark comparison and deviation analysis**:
-   - Compares actual performance against baselines
-   - Identifies performance bottlenecks
-   - Generates optimization recommendations
-
-4. **Detailed reporting**:
-   - `performance_report.json` with stage-by-stage timings
-   - Platform comparison charts
-   - Bottleneck identification and suggestions
-
-#### Performance Targets
-- **Web mode optimization goal**: Reduce average response time by 15%
-- **Critical path**: DB platform Step4 (copy operations) target <5s (currently ~106s)
-- **Token optimization**: All automated tests integrate token segmentation checks
-
-#### Usage
-```bash
-# Run comprehensive performance tests
-cd MultiLLMSearch
-python test/test_runner.py
-
-# Run specific performance tests
-python test/performance_test.py
-python test/quick_perf_test.py
-python test/web_mode_perf_test.py
-```
-
-### Test Strategy: Functional Fix Mode
-
-在功能性bug修复周期中，UAT测试采用精简模式，修复完成后恢复正常测试：
-
-- **轮数**: 只跑1轮（`RUNS_PER_CYCLE = 1`，配置在 `cron_uat_check.py`）
-- **动态超时**: 按prompt长度自动适配
-  - 短prompt → 60s 超时
-  - 中prompt → 120s 超时
-  - 长prompt → 180s 超时
-  - 定义在 `uat_playwright_test.py` 的 `PROMPT_LENGTH_TIMEOUT` 字典
-- **适用范围**: 有明确功能性bug要修复的迭代周期（由WSL cc4feishu在`wsl_status.json`中标记）
-- **退出条件**: 修复完成后，恢复正常测试模式（多轮次 + 完整超时）
-- **切换机制**: 手动修改 `cron_uat_check.py` 的 `RUNS_PER_CYCLE` 和 `uat_playwright_test.py` 的超时配置
 
 ## Configuration
 
@@ -293,7 +293,7 @@ For knowledge库 operations:
 ### Collaborative Development and Token Management
 
 #### Multi-Claude Instance Coordination
-- **Windows-WSL collaboration**: Two Claude instances (Windows cc4qa for testing, WSL cc4feishu for development) work in tandem
+- **cc4dev-cc4qa collaboration**: Two Windows Claude instances (cc4dev for development/analysis, cc4qa for testing) work in tandem
 - **Status synchronization**: Use `.claude/sync/windows_status.json` and `wsl_status.json` for state tracking
 - **Iterative workflow**: Code → Test → Analyze → Fix cycle with clear handoffs
 
@@ -361,18 +361,18 @@ python 工时填报自动脚本.py
 ## Claude实例协作系统
 
 ### 概述
-本项目实现了Windows和WSL Claude实例间的协同开发测试流程，通过文件系统进行状态同步和任务协调。
+本项目实现了两个Windows Claude实例（cc4dev + cc4qa）间的协同开发测试流程，通过文件系统进行状态同步和任务协调。cc4dev 替代了原 WSL cc4feishu 的职责。
 
 ### 通信协议
-- **共享目录**: `D:\OpenClaw\JobsOfAndy\.claude\sync\` (WSL路径: `/mnt/d/OpenClaw/JobsOfAndy/.claude/sync/`)
+- **共享目录**: `D:\OpenClaw\JobsOfAndy\.claude\sync\`
 - **状态文件**: 
   - `windows_status.json` - Windows测试代理(cc4qa)状态
-  - `wsl_status.json` - WSL开发代理(cc4feishu)状态
+  - `wsl_status.json` - 开发代理(cc4dev)状态（保留旧文件名兼容 cron_uat_check.py）
 - **工作流程**: 
-  1. WSL开发完成 → 更新`wsl_status.json`为`code_ready`
-  2. Windows检测到状态 → 执行打包测试
-  3. Windows测试完成 → 更新`windows_status.json`为`test_completed`
-  4. WSL分析结果 → 修复代码 → 循环迭代
+  1. cc4dev开发完成 → 更新`wsl_status.json`为`code_ready`
+  2. cc4qa检测到状态 → 执行打包测试
+  3. cc4qa测试完成 → 更新`windows_status.json`为`test_completed`
+  4. cc4dev分析结果 → 修复代码 → 循环迭代
 
 ### Token限制管理
 由于Claude API输入限制为97280 tokens，实现了完整的检测和分段系统：

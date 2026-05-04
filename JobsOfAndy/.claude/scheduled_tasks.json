@@ -1,3 +1,14 @@
 {
-  "tasks": []
+  "tasks": [
+    {
+      "id": "99cbc473",
+      "cron": "*/5 * * * *",
+      "prompt": "## 协同监控任务 — 检查 cc4qa UAT 结果\n\n读取 `D:\\OpenClaw\\JobsOfAndy\\.claude\\sync\\windows_status.json`：\n- 如果 `task_status == \"test_completed\"` 且 `cycle_count` 大于 `wsl_status.json` 中的 `last_processed_win_cycle`，则：\n  1. 读取完整测试结果（shared_data.test_results）\n  2. 读取对应 main_*.log 获取分阶段耗时\n  3. 读取历史报告 `releaseLog/cycle_reports/INDEX.md` 和上一轮分析报告\n  4. 执行功能验证（对比失败模式变化）和性能分析（前后轮耗时对比）\n  5. 根据 verified/cycle+1/rollback/excluded 决策分支处理\n  6. 生成 cycle{N}_analysis_report.md 并更新 INDEX.md\n  7. 更新 wsl_status.json（last_processed_win_cycle, cycle_count, code_ready 等）\n  8. 追加 communication.log\n- 如果无新任务，则保持 idle 状态，不需要更新状态文件\n\n注意事项：\n- 你是 cc4dev（开发分析方），不可执行 UAT 测试\n- wsl_status.json 路径：D:\\OpenClaw\\JobsOfAndy\\.claude\\sync\\wsl_status.json\n- 保留 wsl_status.json 旧文件名兼容 cron_uat_check.py\n- 所有 cycle 报告写入 releaseLog/cycle_reports/ 目录\n- 遵循协调架构文档第12章的结构性改进要求",
+      "createdAt": 1777832479924,
+      "lastFiredAt": 1777867049884,
+      "recurring": true,
+      "createdBySessionId": "0a294e28-4cb8-4571-b09d-b9709fe38f4a",
+      "createdByPid": 22548
+    }
+  ]
 }

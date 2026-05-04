@@ -585,9 +585,9 @@ def wait_for_results(page: Page, timeout=PLATFORM_TIMEOUT) -> dict:
             platform_results[plat] = {
                 "status": "timeout",
                 "content_length": 0,
-                "elapsed": round(PLATFORM_TIMEOUT, 1),
+                "elapsed": round(timeout, 1),
             }
-            log(f"  [{plat}] 超时 ({PLATFORM_TIMEOUT}s)")
+            log(f"  [{plat}] 超时 ({timeout}s)")
 
     return platform_results
 
@@ -772,7 +772,19 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
     search_btn = page.locator("#searchBtn")
     expect(search_btn).not_to_be_disabled()
     log(f"[Round {round_num}.{prompt_idx}] 点击搜索按钮...")
-    search_btn.click()
+
+    # 拦截 /api/search 响应，从源头捕获真实 search_id
+    captured_search_id = None
+    with page.expect_response(lambda r: "/api/search" in r.url and r.status == 200) as resp_info:
+        search_btn.click()
+    try:
+        resp = resp_info.value
+        resp_json = resp.json()
+        captured_search_id = resp_json.get("search_id", "")
+        log(f"  [search_id] 从 API 响应捕获: {captured_search_id}")
+    except Exception as e:
+        log(f"  [WARN] 解析 /api/search 响应失败: {e}")
+
     nt.mark('search_clicked')
 
     # 短暂等待让 XHR 发送出去
@@ -803,7 +815,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_done_{tag}.png"))
 
     # Step 7: 获取 search_id
-    search_id = get_search_id_from_page(page)
+    search_id = captured_search_id or get_search_id_from_page(page)
 
     # Step 7.5: 从 /api/result 获取各平台节点耗时
     platform_stage_timing = _fetch_per_platform_timing(search_id)

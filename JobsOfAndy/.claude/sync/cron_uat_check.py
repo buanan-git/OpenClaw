@@ -285,16 +285,19 @@ def run_build():
         return False
 
 
-def run_uat_test(server_proc):
+def run_uat_test(server_proc, fix_mode=False):
     """执行 UAT 测试，返回 (summary_dict, success_bool)"""
     test_script = PROJECT_DIR / "test" / "uat_playwright_test.py"
     if not test_script.exists():
         return {"error": "测试脚本不存在"}, False
 
     log("执行 uat_playwright_test.py...")
+    cmd = [sys.executable, str(test_script), "--rounds", str(RUNS_PER_CYCLE), "--headed"]
+    if fix_mode:
+        cmd.append("--fix-mode")
     try:
         result = subprocess.run(
-            [sys.executable, str(test_script), "--rounds", str(RUNS_PER_CYCLE), "--headed"],
+            cmd,
             cwd=str(PROJECT_DIR),
             capture_output=True, text=True, timeout=TEST_TIMEOUT
         )
@@ -376,22 +379,28 @@ def check_and_run():
         append_comm_log(f"轮询: WSL cycle={wsl_cycle} == WIN last_processed={last_processed}, 无新任务")
         return 0
 
-    # 4. ✅ 有新任务，执行测试（只跑UAT）
-    log(f"检测到新任务: WSL cycle={wsl_cycle} code_ready")
-    append_comm_log(f"检测到WSL cycle={wsl_cycle} code_ready，开始执行UAT测试")
+    # 4. ✅ 检测 cycle_type 决定测试模式
+    cycle_type = wsl.get("cycle_type", "fix")  # 默认fix模式（向后兼容）
+    is_fix_mode = (cycle_type == "fix")
+    log(f"周期类型: {cycle_type} → {'功能性修复模式(Fix Mode)' if is_fix_mode else '正常模式(Normal Mode)'}")
 
-    # 4a. 更新状态为 testing（⚠️ 不更新 last_processed_wsl_cycle，防止中途被杀导致cycle永久丢失）
+    # 5. 有新任务，执行测试（只跑UAT）
+    log(f"检测到新任务: WSL cycle={wsl_cycle} code_ready ({cycle_type}模式)")
+    append_comm_log(f"检测到WSL cycle={wsl_cycle} code_ready({cycle_type})，开始执行UAT测试")
+
+    # 5a. 更新状态为 testing（⚠️ 不更新 last_processed_wsl_cycle，防止中途被杀导致cycle永久丢失）
     change_summary = code_changes.get("changes_summary", "") if code_changes else ""
     win.update({
         "task_status": "testing",
         "cycle_count": wsl_cycle,
-        "last_update": f"cron: 检测到WSL cycle={wsl_cycle}变更，执行UAT测试",
+        "cycle_type": cycle_type,
+        "last_update": f"cron: 检测到WSL cycle={wsl_cycle}({cycle_type})，执行UAT测试",
         "next_action": "执行UAT测试（仅uat_playwright_test.py）",
         "code_changes": code_changes,
     })
     write_json(WINDOWS_STATUS, win)
 
-    # 4b. 打包
+    # 5b. 打包
     if not run_build():
         win["task_status"] = "build_failed"
         win["last_processed_wsl_cycle"] = wsl_cycle
@@ -400,7 +409,7 @@ def check_and_run():
         append_comm_log(f"打包失败(cycle={wsl_cycle})")
         return 1
 
-    # 4c. 清理Chrome + 启动服务
+    # 5c. 清理Chrome + 启动服务
     cleanup_chrome()
     server_proc, err = start_server()
     if server_proc is None:
@@ -411,13 +420,13 @@ def check_and_run():
         append_comm_log(f"UAT测试失败(cycle={wsl_cycle}): 服务启动失败")
         return 1
 
-    # 4d. 执行 UAT 测试
-    summary, ok = run_uat_test(server_proc)
+    # 5d. 执行 UAT 测试（根据 cycle_type 决定超时策略）
+    summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode)
 
-    # 4e. 停止服务
+    # 5e. 停止服务
     stop_server(server_proc)
 
-    # 4f. 写结果
+    # 5f. 写结果
     if ok and summary:
         passed = summary.get("successful_tests", 0)
         total = summary.get("total_tests", 0)

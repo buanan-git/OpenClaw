@@ -701,7 +701,7 @@ async def run_multi_search(prompt: str, platforms: list, on_result: Callable, se
 
     tasks = []
     stagger_idx = 0
-    STAGGER_INTERVAL = 0.5
+    STAGGER_INTERVAL = 2.0
 
     for p in platforms:
         p_type = get_platform_type(p)
