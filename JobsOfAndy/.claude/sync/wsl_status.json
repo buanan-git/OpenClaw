@@ -1,48 +1,51 @@
 {
   "instance_id": "cc4dev",
   "host": "windows (migrated from WSL 2026-05-04)",
-  "task_status": "analyzed",
+  "task_status": "code_ready",
   "cycle_type": "fix",
-  "cycle_count": 24,
-  "last_processed_win_cycle": 24,
-  "last_update": "Cycle 24 分析完成 — VERIFIED ✅。E阶段 46/54(85.2%)，排除GM+CD后 46/46(100%)。KM 有效基线 10,882ms→4,612ms(↓57.6%) — Cycle 24 最大成功。QW detection_overhead 短prompt退化(↑100%)需 Cycle 25 修复。完整报告: releaseLog/cycle_reports/cycle24_analysis_report.md。建议提交git。",
-  "next_action": "git commit + 启动 Cycle 25 (QW detection_overhead 修复)",
-  "current_task": "Cycle 24 分析完成 — KM COPY_FAILED 修复验证通过，QW detection_overhead 退化待 Cycle 25 修复",
-  "timestamp": "2026-05-04T20:00:00+08:00",
+  "cycle_count": 27,
+  "last_processed_win_cycle": 26,
+  "last_update": "Cycle 27 code_ready — 修复 Cycle 26 QW detection_overhead 10,444ms 根因：1) content-stops-growing 清除条件从 >=100 chars 放宽为 >0 chars；2) 移除 last_meaningful_change_time 在 else 分支的 0.3s 重置（测量失真）",
+  "next_action": "cc4qa 检测 code_ready → 执行 C 烟雾测试（验证 QW detection_overhead ≤ 2,000ms）→ E 全量回归",
+  "current_task": "Cycle 27: 修复 QW detection_overhead 三项优化未生效 — content-stops-growing 条件太严 + 测量计时重置",
+  "timestamp": "2026-05-05T01:45:00+08:00",
   "code_changes": {
     "files_modified": [
       "libs/tokenless/llmchat_final.py"
     ],
-    "changes_summary": "Cycle 24 三项优化: ① GPT 轮询 3→2轮+final 1s→0.5s(保留) ② QW 下拉菜单固定sleep→轮询(保留)+剪贴板轮询10→5→回退10(COPY_FAILED根因) ③ 导航后sleep 1.5s→3s 回退. 新增: QW NOISE_STABLE_SECS 180→30(detection_overhead修复). 修复: menu_selectors前向引用NameError(导致下拉轮询从未实际执行). 修复: KM提前退出路径(内容为空时继续等待DOM渲染)+KimiHandler DOM文本回退(segment-assistant选择器)+get_page_content KM选择器."
+    "changes_summary": "Cycle 27 两项修复：1) content-stops-growing 清除条件从 `new_content_added >= MIN_NEW_CONTENT(100)` 改为 `new_content_added > 0` — 短 prompt 总新增量可能 <100 chars，导致清除永不触发，残留增长速率 ~7.2s 衰减才能完成稳定检测；2) 移除 `last_meaningful_change_time = time.time()` 在 else 分支的每 0.3s 重置，使 detection_overhead_ms 真实反映等待时间。预期 QW 短 prompt detection_overhead 从 10,444ms 降至 < 1,000ms（稳定检测本身仅需 stable_required=8 × 0.3s = 2.4s，但 content-stops-growing 清除后应接近 0）",
+    "cycle27_fixes": {
+      "1_content_stops_growing_gate": {
+        "problem": "content-stops-growing 清除条件 gated by `new_content_added >= MIN_NEW_CONTENT(100)`。QW 短 prompt(ai_intro ~634 chars) Phase 2 进入时 new_content_added 可能 <100 chars，清除永不触发。残留增长速率(如 30chars/s)×0.9/iter 需 ~24 次迭代(7.2s)降至 3.0chars/s 阈值以下，期间 _qw_skip_count 耗尽 8 次封顶后仍需 8×0.3s=2.4s 稳定，总计 ~9.6s → 匹配实测 10,444ms",
+        "fix": "`if _is_qw and new_content_added >= MIN_NEW_CONTENT:` → `if _is_qw and new_content_added > 0:`",
+        "risk": "LOW — stable_required=8(2.4s) 已提供充分安全窗口"
+      },
+      "2_measurement_timer_reset": {
+        "problem": "`last_meaningful_change_time = time.time()` 在 else 分支中每轮迭代(0.3s)重置，使 `detection_overhead_ms = (time.time() - last_meaningful_change_time)*1000` 永远 <300ms，测量数据完全失真",
+        "fix": "移除该行，`last_meaningful_change_time` 仅在首次内容变化(line 1358)和 Phase 2 初始化(line 1287)时设置",
+        "risk": "LOW — 仅修正测量，不改变检测逻辑"
+      }
+    }
   },
   "shared_data": {
     "smoke_test": {
-      "description": "Cycle 24 烟雾测试(重试4): 修复 KM COPY_FAILED (DOM渲染竞态+回退选择器). 验证 GPT+QW+KM ai_intro 全部通过",
+      "description": "Cycle 27 烟雾测试：验证 QW detection_overhead 两项修复后的真实效果",
       "platforms": ["GPT", "QW", "KM"],
       "prompt": "ai_intro",
       "rounds": 1,
       "max_duration_seconds": 180,
-      "purpose": "验证 KM DOM 渲染等待 + DOM 文本回退 后 ai_intro 正常通过",
-      "pass_condition": "GPT + QW + KM ai_intro 全部通过",
-      "fail_action": "设 task_status=smoke_test_failed，不启动正式UAT"
+      "purpose": "验证 QW ai_intro detection_overhead 从 10,444ms 降至 <2,000ms",
+      "pass_condition": "GPT + QW + KM ai_intro 全部通过，QW detection_overhead ≤ 2,000ms"
     },
     "uat_strategy": {
-      "description": "A(cc4dev预验证已完成) → C(烟雾测试重试) → E(全量UAT回归). 自 Cycle 23 起取消 D 阶段.",
+      "description": "C(烟雾测试) → E(全量UAT回归)",
       "stages": {
-        "A": {
-          "name": "pre_validate.py 静态验证",
-          "executor": "cc4dev",
-          "timing": "提交 code_ready 前",
-          "tools": ["scripts/pre_validate.py"],
-          "purpose": "语法检查 + import 验证 + None guard AST 扫描 + 文件结构检查",
-          "pass_condition": "exit code 0 (全pass) 或 2 (仅warn，允许提交)"
-        },
         "C": {
           "name": "烟雾测试 (Smoke Test)",
           "executor": "cc4qa",
-          "timing": "检测到 code_ready 后，正式UAT前",
+          "timing": "检测到 code_ready 后",
           "tools": ["uat_playwright_test.py --smoke-test --platforms GPT,QW,KM --prompt ai_intro"],
-          "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro，~3min内完成",
+          "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro，<3min",
           "pass_condition": "GPT + QW + KM 全部通过"
         },
         "E": {
@@ -55,38 +58,6 @@
         }
       },
       "abort_chain": "C 失败→smoke_test_failed; E 失败→标记 failed"
-    },
-    "cycle24_optimizations": {
-      "1_GPT_polling_2rounds": {
-        "change": "find_input_box 轮询 3→2 次 + final sleep 1s→0.5s (保留)",
-        "expected": "GPT fill_submit ↓~1,000ms (9,568ms → ~8,500ms)",
-        "risk": "LOW — 2轮+0.5s 最差 1.5s 充裕",
-        "status": "保留"
-      },
-      "2_QW_dropdown_polling": {
-        "change": "下拉菜单 0.8s sleep → 10×100ms 轮询 (保留) + 剪贴板 5→10 轮回退 (COPY_FAILED根因)",
-        "expected": "QW copy_find ↓~1,150ms(下拉轮询) + 剪贴板稳定性恢复(10轮)",
-        "risk": "LOW — 下拉轮询保留，剪贴板回退10轮消除风险",
-        "status": "下拉轮询保留; 剪贴板回退10轮"
-      },
-      "3_nav_sleep_revert": {
-        "change": "导航后 sleep 1.5s → 3s 回退(5处+verify+Kimi login). GPT轮询+QW优化保留.",
-        "expected": "稳定性恢复，无 COPY_FAILED",
-        "risk": "LOW — 恢复 Cycle 23 原值",
-        "status": "回退至3s"
-      },
-      "4_QW_noise_stable_30": {
-        "change": "QW NOISE_STABLE_SECS 180→30 (流式平台不需要长噪音窗口)",
-        "expected": "QW detection_overhead_ms 16,708ms→~0ms，消除稳定检测延迟",
-        "risk": "LOW — QW 是流式平台，同 GPT/DS/KM 一样设30s",
-        "status": "已实施"
-      },
-      "5_menu_selectors_fix": {
-        "change": "menu_selectors 定义移至下拉轮询循环之前，修复前向引用 NameError",
-        "expected": "QW 下拉轮询正常执行，'复制为Markdown'菜单可被检测到，COPY_FAILED 消除",
-        "risk": "LOW — 变量定义提前，无任何逻辑改变",
-        "status": "已修复"
-      }
     }
   }
 }

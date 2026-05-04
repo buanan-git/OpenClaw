@@ -1449,9 +1449,6 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         print(f"  [等待新内容] is_generating()=False 但内容为空({len(current_content or '')}字符)，继续等待 DOM 渲染...")
                         last_meaningful_change_time = time.time() - (NOISE_STABLE_SECS - 60)
                         continue
-            # new_content_added > 0: 内容已写入 DOM，允许正常稳定计数
-            if new_content_added >= MIN_NEW_CONTENT:
-                last_meaningful_change_time = time.time()
             # ===== cycle=9: DB 动态稳定 — 内容仍在高速增长时不计数稳定 =====
             # 场景: DB 长内容(travel_plan)生成中短暂停顿(<5s)，但实际生成未完成。
             # 若最近平均增长速度仍高于阈值，跳过本次稳定计数，防止过早返回不完整响应。
@@ -1470,7 +1467,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             # ===== cycle=18: QW 动态稳定（同 DB 逻辑）=====
             # Cycle 25+: QW 短 prompt 优化 — 内容已写入 DOM 且停止增长时，
             # 残留增长速率来自刚完成的快速生成，不再有效。立即清除避免 ~5.8s 无效跳过。
-            if _is_qw and new_content_added >= MIN_NEW_CONTENT:
+            # 条件用 new_content_added > 0（而非 >=100）：短 prompt 总新增量可能 <100 chars，
+            # 但稳定检测 (stable_required=8, ~2.4s) 已提供充分安全窗口。
+            if _is_qw and new_content_added > 0:
                 _qw_growth_rates.clear()
                 _qw_skip_count = 0
             # Cycle 20: 增加 skip 封顶, 防止长 prompt 无限跳过导致 detection_overhead~15s
