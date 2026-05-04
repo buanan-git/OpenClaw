@@ -3,39 +3,39 @@
   "host": "windows (migrated from WSL 2026-05-04)",
   "task_status": "code_ready",
   "cycle_type": "fix",
-  "cycle_count": 27,
-  "last_processed_win_cycle": 26,
-  "last_update": "Cycle 27 code_ready — 修复 Cycle 26 QW detection_overhead 10,444ms 根因：1) content-stops-growing 清除条件从 >=100 chars 放宽为 >0 chars；2) 移除 last_meaningful_change_time 在 else 分支的 0.3s 重置（测量失真）",
-  "next_action": "cc4qa 检测 code_ready → 执行 C 烟雾测试（验证 QW detection_overhead ≤ 2,000ms）→ E 全量回归",
-  "current_task": "Cycle 27: 修复 QW detection_overhead 三项优化未生效 — content-stops-growing 条件太严 + 测量计时重置",
-  "timestamp": "2026-05-05T01:45:00+08:00",
+  "cycle_count": 28,
+  "last_processed_win_cycle": 27,
+  "last_update": "Cycle 28 code_ready — 两项性能优化：1) GPT fill_submit 跳过预等待（chatgpt.com stale 指示器残留导致 3×2s=6s 无效等待），预期 fill_submit 从 ~9.2s 降至 ~1.5-2.5s；2) QW content trickle 微小变化衰减（生成完成后 DOM 仍收到 ~30 chars/2-3s 更新重置 no_change_count），改为 <MIN_NEW_CONTENT 时只衰减 1 步，预期 detection_overhead 从 ~8s 降至 ~3s",
+  "next_action": "cc4qa 检测 code_ready → 执行 C 烟雾测试（验证 GPT fill_submit ≤ 2.5s + QW detection_overhead ≤ 3.5s）→ E 全量回归",
+  "current_task": "Cycle 28: GPT fill_submit 预等待跳过 + QW content trickle 微小变化衰减",
+  "timestamp": "2026-05-05T02:30:00+08:00",
   "code_changes": {
     "files_modified": [
       "libs/tokenless/llmchat_final.py"
     ],
-    "changes_summary": "Cycle 27 两项修复：1) content-stops-growing 清除条件从 `new_content_added >= MIN_NEW_CONTENT(100)` 改为 `new_content_added > 0` — 短 prompt 总新增量可能 <100 chars，导致清除永不触发，残留增长速率 ~7.2s 衰减才能完成稳定检测；2) 移除 `last_meaningful_change_time = time.time()` 在 else 分支的每 0.3s 重置，使 detection_overhead_ms 真实反映等待时间。预期 QW 短 prompt detection_overhead 从 10,444ms 降至 < 1,000ms（稳定检测本身仅需 stable_required=8 × 0.3s = 2.4s，但 content-stops-growing 清除后应接近 0）",
-    "cycle27_fixes": {
-      "1_content_stops_growing_gate": {
-        "problem": "content-stops-growing 清除条件 gated by `new_content_added >= MIN_NEW_CONTENT(100)`。QW 短 prompt(ai_intro ~634 chars) Phase 2 进入时 new_content_added 可能 <100 chars，清除永不触发。残留增长速率(如 30chars/s)×0.9/iter 需 ~24 次迭代(7.2s)降至 3.0chars/s 阈值以下，期间 _qw_skip_count 耗尽 8 次封顶后仍需 8×0.3s=2.4s 稳定，总计 ~9.6s → 匹配实测 10,444ms",
-        "fix": "`if _is_qw and new_content_added >= MIN_NEW_CONTENT:` → `if _is_qw and new_content_added > 0:`",
-        "risk": "LOW — stable_required=8(2.4s) 已提供充分安全窗口"
+    "changes_summary": "Cycle 28 两项优化：1) GPT fill_submit 跳过预等待 — chatgpt.com 的 [class*=\"generating\"] 等指示器在流式完成后残留在 DOM 中，stale_count 需 3×2s=6s 才能跳过。新增 _skip_pre_submit 标志位，handler.platform_name == 'ChatGPT' 时直接跳过整个预等待循环。预期 GPT fill_submit 从 ~9.2s 降至 ~1.5-2.5s；2) QW content trickle — 生成完成后 DOM 仍收到 ~30 chars/2-3s 微小更新，触发 no_change_count=0 重置使 detection_overhead 被延长至 4.6-12.9s。修复后 content_trickle (<MIN_NEW_CONTENT=100) 的 no_change_count 从完全清零改为衰减 1 步，避免 trickle 无限推迟稳定判定。预期 QW detection_overhead 从 ~8s 降至 ~3s（stable_required=8×0.3s=2.4s 基线）",
+    "cycle28_fixes": {
+      "1_gpt_fill_submit_skip_presubmit_wait": {
+        "problem": "ChatGPT 页面的 [class*=\"generating\"], [class*=\"loading\"] 等选择器匹配到残留在 DOM 中的 stale 指示器，stale_count 需 3 轮 × 2s = 6s 才能跳过。且 fill_and_submit() 被多个平台共用，GPT 每次 ~9.2s fill_submit 中 ~6s 浪费在此",
+        "fix": "handler.platform_name == 'ChatGPT' 时设 _skip_pre_submit = True，直接跳过整个预等待循环",
+        "risk": "LOW — GPT 流式检测 (stable_required=8=2.4s) 已足够可靠，无需额外预等待"
       },
-      "2_measurement_timer_reset": {
-        "problem": "`last_meaningful_change_time = time.time()` 在 else 分支中每轮迭代(0.3s)重置，使 `detection_overhead_ms = (time.time() - last_meaningful_change_time)*1000` 永远 <300ms，测量数据完全失真",
-        "fix": "移除该行，`last_meaningful_change_time` 仅在首次内容变化(line 1358)和 Phase 2 初始化(line 1287)时设置",
-        "risk": "LOW — 仅修正测量，不改变检测逻辑"
+      "2_qw_content_trickle_decay": {
+        "problem": "QW DOM 在生成完成后仍收到 ~30 chars/2-3s 的微小更新，current_length != prev_length 触发 no_change_count=0 重置。content-stops-growing 虽已清除增长速率，但不影响 no_change_count 重置。4.6-12.9s detection_overhead 中大部分为 trickle 导致的无效等待",
+        "fix": "new_content_added >= MIN_NEW_CONTENT(100) 时才完全重置 no_change_count=0；微小变化改为 max(0, no_change_count - 1)，仅衰减 1 步",
+        "risk": "LOW — stable_required=8(2.4s) 已提供充分安全窗口；即使误判，仅提前 ~2-3s 完成检测"
       }
     }
   },
   "shared_data": {
     "smoke_test": {
-      "description": "Cycle 27 烟雾测试：验证 QW detection_overhead 两项修复后的真实效果",
+      "description": "Cycle 28 烟雾测试：验证 GPT fill_submit 跳过预等待 + QW content trickle 衰减",
       "platforms": ["GPT", "QW", "KM"],
       "prompt": "ai_intro",
       "rounds": 1,
       "max_duration_seconds": 180,
-      "purpose": "验证 QW ai_intro detection_overhead 从 10,444ms 降至 <2,000ms",
-      "pass_condition": "GPT + QW + KM ai_intro 全部通过，QW detection_overhead ≤ 2,000ms"
+      "purpose": "验证 GPT fill_submit ≤ 2.5s + QW detection_overhead ≤ 3.5s",
+      "pass_condition": "GPT+QW+KM ai_intro 全部通过；GPT fill_submit ≤ 2.5s；QW detection_overhead ≤ 3.5s"
     },
     "uat_strategy": {
       "description": "C(烟雾测试) → E(全量UAT回归)",
@@ -46,7 +46,7 @@
           "timing": "检测到 code_ready 后",
           "tools": ["uat_playwright_test.py --smoke-test --platforms GPT,QW,KM --prompt ai_intro"],
           "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro，<3min",
-          "pass_condition": "GPT + QW + KM 全部通过"
+          "pass_condition": "GPT+QW+KM 全部通过；GPT fill_submit ≤ 2.5s；QW detection_overhead ≤ 3.5s"
         },
         "E": {
           "name": "全量 UAT 回归测试",
