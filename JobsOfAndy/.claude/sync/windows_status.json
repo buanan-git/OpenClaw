@@ -1,62 +1,151 @@
 {
   "instance_id": "windows_claude_cc4qa",
-  "task_status": "idle",
-  "cycle_count": 18,
-  "last_processed_wsl_cycle": 18,
-  "last_update": "轮询检查无新任务(WSL cycle=19 = 18)",
-  "next_action": "idle",
-  "current_task": "Cycle 18修复验证: SyntaxError修复后25/27(92.6%), 持平峰值",
-  "timestamp": "2026-05-04T11:53:05.419231",
+  "task_status": "smoke_test_failed",
+  "cycle_count": 23,
+  "last_processed_wsl_cycle": 22,
+  "last_update": "烟雾测试失败(cycle=23): 6/7通过, QW ai_intro失败",
+  "next_action": "等待 cc4dev 分析修复",
+  "current_task": "等待cc4dev完成Cycle 21修复后提交code_ready",
+  "timestamp": "2026-05-04T17:21:40.575612",
   "code_changes": {
     "files_modified": [
-      "build/staging/scripts/llmchat_final.py"
+      "libs/tokenless/llmchat_final.py"
     ],
-    "changes_summary": "Cycle 18 修复: 重新从libs/tokenless/llmchat_final.py复制到build/staging/scripts/, 修复陈旧构建产物SyntaxError"
+    "changes_summary": "Cycle 23 性能优化(3项): ① GPT find_input_box 轮询 6→3 次(预期 fill_submit ↓1,500ms) ② QW fill_input 条件性 sleep 按文本长度 0.5/0.8/1.5s(预期 ↓700-1,000ms) ③ QW _try_copy_as_markdown 操作栏选择器缓存(预期 copy_find ↓1,500ms 非首次). 总预期: 5-core 基线 8,742ms → ~6,500-7,000ms."
   },
   "shared_data": {
-    "fix_verification": {
+    "cycle20_uat": {
       "total": 27,
-      "passed": 25,
-      "success_rate": 92.6,
+      "passed": 22,
+      "success_rate": 81.5,
       "aggregate_success": 3,
       "total_aggregates": 3,
-      "fix_type": "rebuild_staging",
-      "root_cause": "build/staging/scripts/llmchat_final.py陈旧产物(9954行)含SyntaxError—CD内层穿透块缺少try:",
-      "source_file_clean": true,
-      "effective_baselines_avg_ms": null,
-      "platforms": {
-        "CD": 9114,
-        "DB": 7810,
-        "DS": 2947,
-        "GM": 14991,
-        "GPT": 13941,
-        "KM": 3862,
-        "QW": 15747
-      },
+      "test_type": "uat_playwright_test.py",
       "failures": {
-        "CD": "ai_intro: error(0字符, 240.5s超时后MONITOR判定login_failed)",
-        "GM": "interview_tips: error(0字符, 8.2s提前退出)"
+        "CD": {
+          "count": 2,
+          "type": "response_not_stable",
+          "root_cause": "dismiss sleep 0.5→0.3弹窗未完全关闭"
+        },
+        "DB": {
+          "count": 2,
+          "type": "Execution context was destroyed",
+          "root_cause": "Playwright evaluate期间页面导航"
+        },
+        "GM": {
+          "count": 1,
+          "type": "timeout(300s)",
+          "root_cause": "Gemini平台响应超时"
+        }
       }
     },
     "test_results": {
-      "total": 27,
-      "passed": 25,
-      "success_rate": 92.6,
-      "aggregate_success": 3,
-      "total_aggregates": 3,
+      "total": 7,
+      "passed": 5,
+      "success_rate": 71.4,
+      "aggregate_success": 0,
+      "total_aggregates": 0,
       "platforms": [
-        "QW",
-        "GLM",
-        "KM",
-        "MIMO",
-        "DS",
         "CD",
         "GPT",
-        "DB",
-        "GM"
+        "QW",
+        "KM",
+        "MIMO",
+        "GLM",
+        "DS"
       ],
-      "test_type": "uat_playwright_test.py"
+      "test_type": "uat_playwright_test.py",
+      "pipeline_stage": "C",
+      "aggregation_skipped": true
+    },
+    "performance_summary": {
+      "avg_total_ms": null,
+      "avg_effective_baseline_ms": null,
+      "platform_count": null,
+      "prompt_count": null,
+      "effective_baselines": {
+        "CD": {
+          "avg_ms": 64669,
+          "all_ms": [
+            64669
+          ],
+          "count": 1
+        },
+        "GPT": {
+          "avg_ms": 28408,
+          "all_ms": [
+            28408
+          ],
+          "count": 1
+        },
+        "QW": {
+          "avg_ms": 36645,
+          "all_ms": [
+            36645
+          ],
+          "count": 1
+        }
+      }
+    },
+    "last_smoke_test": {
+      "result": "failed",
+      "summary": {
+        "total_tests": 7,
+        "successful_tests": 6,
+        "success_rate": 85.7,
+        "aggregate_success": 0,
+        "total_aggregates": 0,
+        "rounds": 1,
+        "prompts": 1,
+        "platforms": [
+          "DS",
+          "GPT",
+          "CD",
+          "GLM",
+          "MIMO",
+          "QW",
+          "KM"
+        ],
+        "effective_baselines": {
+          "CD": {
+            "avg_ms": 7111,
+            "all_ms": [
+              7111
+            ],
+            "count": 1
+          },
+          "GPT": {
+            "avg_ms": 13761,
+            "all_ms": [
+              13761
+            ],
+            "count": 1
+          },
+          "QW": {
+            "avg_ms": 9731,
+            "all_ms": [
+              9731
+            ],
+            "count": 1
+          }
+        }
+      },
+      "timestamp": "2026-05-04T17:21:40.575612"
     }
   },
-  "cycle_type": "fix"
+  "cycle_type": "normal",
+  "idle_backoff": {
+    "consecutive_idle": 9,
+    "current_interval_min": 5
+  },
+  "user_instructions": {
+    "excluded_platforms": {
+      "GM": {
+        "reason": "平台流控",
+        "effective_from": "2026-05-04",
+        "action": "排除测试，不计入统计数据",
+        "restore_condition": "流控解除后移除"
+      }
+    }
+  }
 }

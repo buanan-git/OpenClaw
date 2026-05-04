@@ -169,6 +169,21 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 | **正常模式（综合回归测试）** | cc4dev提交 `cycle_type: "normal"` | 1轮（`--rounds 1`） | 固定超时 160s（`PLATFORM_TIMEOUT`） | 全面回归验证、性能基线统计 |
 | **功能性修复模式（Fix Mode）** | cc4dev提交 `cycle_type: "fix"`（默认） | 1轮（`--rounds 1`） | 动态超时：短60s/中120s/长180s（`PROMPT_LENGTH_TIMEOUT`） | 有明确功能性bug要修复的迭代周期 |
 
+#### 核心 Prompt 集 (CORE_PROMPTS)
+
+全量回归默认使用 **6 个核心 prompt**（短中长各 2 个），定义在 `test/uat_playwright_test.py` 的 `CORE_PROMPTS`：
+
+| 长度 | Prompt ID | 内容 |
+|------|-----------|------|
+| 短 | `ai_intro` | 简述人工智能 |
+| 短 | `black_hole` | 用通俗的语言解释黑洞是什么，它是如何形成的 |
+| 中 | `python_vs_java` | 对比Python和Java的编程语言特性、适用场景和性能差异 |
+| 中 | `climate_change` | 全球变暖的主要原因是什么？我们每个人可以做什么来减少碳排放？ |
+| 长 | `nlp_history` | 全面分析自然语言处理技术的发展历程…不少于600字 |
+| 长 | `travel_plan` | 规划一个为期7天的日本东京旅游行程… |
+
+可通过 `--no-core-prompts` 参数切换为完整 `TEST_PROMPTS` 集（16 个 prompt）。
+
 两种模式均自动采集 **Step1-Step5 粒度阶段耗时数据**，输出到 `uat_web_mode_report.json` 的 `node_timing` 节点，数据直接用于性能基线统计和回归检测，无需独立性能测试脚本。
 
 #### Step1-Step5 阶段耗时定义
@@ -184,7 +199,7 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 #### 平台排除/包含规则
 
 - **CD**: **已恢复** — 流控解除，纳入正式统计数据
-- **GM**: **已恢复** — 纳入正式统计数据
+- **GM**: **流控排除** — 平台流控中，不计入统计数据（自 2026-05-04 起）
 - **QW**: CDP端口问题修复后纳入（持续监控）
 - 规则配置在 `windows_status.json` 的 `user_instructions` 中
 
@@ -231,7 +246,23 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 # 手动指定模式（覆盖自动检测）
 python test/uat_playwright_test.py --fix-mode
 python test/uat_playwright_test.py                # 正常模式（默认固定超时160s）
+
+# 全量回归默认使用核心6 prompt集（短中长各2个）
+python test/uat_playwright_test.py                # 默认 --core-prompts
+python test/uat_playwright_test.py --no-core-prompts  # 切换到完整16个prompt
+
+# 跳过聚合分析（聚合功能已稳定，后续 UAT 默认跳过以节省每轮 ~120s）
+python test/uat_playwright_test.py --skip-aggregation
 ```
+
+### 聚合分析测试策略
+
+**聚合分析（Step 9: aggregation_done）** 经过多周期验证已稳定（最近周期 3/3 全部成功），后续 UAT 测试默认跳过聚合等待：
+
+- **自动跳过**：`cron_uat_check.py` 默认传递 `--skip-aggregation`
+- **强制验证**：cc4dev 在 `wsl_status.json` 的 `shared_data` 中设 `require_agg_test: true` 可强制执行聚合验证
+- **手动测试**：加 `--skip-aggregation` 参数跳过聚合等待；不加则正常执行聚合
+- **状态标记**：跳过后报告中聚合状态为 `"skipped"`，不计入通过/失败统计
 
 ### 综合测试套件（test_runner.py）
 
@@ -417,3 +448,15 @@ result = safe_send_to_claude(text, api_endpoint, api_key, model_name)
 - 子代理委托模式
 - 任务拆分和执行流程
 - 工具使用最佳实践
+
+### A/B/C→E 验证流水线 (自 Cycle 21 起)
+cc4dev 提交 code_ready 前须依次执行 A→B 预验证，cc4qa 检测到 code_ready 后自动执行 C→E 流水线：
+- **[A]** `python scripts/pre_validate.py` — 静态验证（语法/import/None guard）
+- **[B]** `python scripts/pre_validate.py --diff-only` — git diff 定向分析（仅改动函数）
+- **[C]** smoke_test — 目标平台×1 prompt，~2min，全部通过才继续
+- **[E]** full UAT — 全平台×核心6 prompt（短中长各2个），~20min
+
+> **注**：原 D 定向测试（目标平台×全 prompt）自 Cycle 23 起取消。原因是 D 的耗时与 E 几乎相同，且全量回归已精简为 6 个核心 prompt，不再需要中间阶段。
+
+详细定义见 `.claude/sync/coordination_architecture.md` 第15章。
+cc4dev 提交 code_ready 时须在 `wsl_status.json.shared_data.smoke_test` 中写入目标平台等信号。

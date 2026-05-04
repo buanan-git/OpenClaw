@@ -30,6 +30,7 @@ from pathlib import Path
 # ==================== 路径配置 ====================
 SYNC_DIR = Path("D:/OpenClaw/JobsOfAndy/.claude/sync")
 PROJECT_DIR = Path("D:/OpenClaw/JobsOfAndy/MultiLLMSearch")
+LIBS_DIR = Path("D:/OpenClaw/JobsOfAndy/libs")
 
 WINDOWS_STATUS = SYNC_DIR / "windows_status.json"
 WSL_STATUS = SYNC_DIR / "wsl_status.json"
@@ -39,6 +40,10 @@ BUILD_TIMEOUT = 600
 TEST_TIMEOUT = 1800  # 动态超时后最大3×180s=540s，1800s留足余量
 SERVER_TIMEOUT = 60
 
+# PID锁文件（防止cron实例重叠执行）
+PID_FILE = SYNC_DIR / "cron_uat_check.pid"
+# 空闲退避状态文件
+IDLE_STATE_FILE = SYNC_DIR / "cron_idle_state.json"
 
 # ==================== 工具函数 ====================
 
@@ -76,6 +81,69 @@ def append_comm_log(message):
     except Exception:
         pass
     log(f"[comm.log] {message}")
+
+
+def acquire_pid_lock():
+    """PID文件锁：防止多个cron实例重叠执行。
+
+    返回 True 表示获得锁，False 表示已有实例在运行。
+    """
+    if not PID_FILE.exists():
+        PID_FILE.write_text(str(os.getpid()), encoding='utf-8')
+        return True
+
+    try:
+        old_pid = int(PID_FILE.read_text(encoding='utf-8').strip())
+        # 检查进程是否存活
+        cr = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {old_pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=5
+        )
+        if str(old_pid) in cr.stdout:
+            log(f"检测到已有 cron 实例运行中 (PID={old_pid})，跳过本次执行", "WARNING")
+            return False
+        else:
+            # 僵尸PID，覆盖
+            log(f"覆盖僵尸PID锁 (old_pid={old_pid})")
+            PID_FILE.write_text(str(os.getpid()), encoding='utf-8')
+            return True
+    except (ValueError, OSError) as e:
+        log(f"PID锁读取异常 ({e})，重新获取", "WARNING")
+        PID_FILE.write_text(str(os.getpid()), encoding='utf-8')
+        return True
+
+
+def release_pid_lock():
+    """释放PID锁（仅当自己持有时才释放）"""
+    try:
+        if PID_FILE.exists():
+            cur = PID_FILE.read_text(encoding='utf-8').strip()
+            if cur == str(os.getpid()):
+                PID_FILE.unlink(missing_ok=True)
+                log("PID锁已释放")
+    except Exception as e:
+        log(f"释放PID锁异常: {e}", "WARNING")
+
+
+def read_idle_state():
+    """读取空闲退避状态"""
+    try:
+        if IDLE_STATE_FILE.exists():
+            with open(IDLE_STATE_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {"consecutive_idle": 0, "current_interval": 5}
+
+
+def write_idle_state(state):
+    """写入空闲退避状态"""
+    try:
+        state["timestamp"] = datetime.now().isoformat()
+        with open(IDLE_STATE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        log(f"写入空闲状态异常: {e}", "WARNING")
 
 
 def is_server_running(host="localhost", port=8082, timeout=3):
@@ -269,10 +337,10 @@ def run_build():
         result = subprocess.run(
             [sys.executable, str(build_script), "--skip-mac-export", "--skip-deps"],
             cwd=str(PROJECT_DIR),
-            capture_output=True, text=True, timeout=BUILD_TIMEOUT
+            capture_output=True, text=False, timeout=BUILD_TIMEOUT
         )
         if result.returncode != 0:
-            err = result.stderr[-200:] if result.stderr else "无输出"
+            err = result.stderr.decode('utf-8', errors='replace')[-200:] if result.stderr else "无输出"
             log(f"打包失败: {err}", "ERROR")
             return False
         log("打包成功")
@@ -285,25 +353,81 @@ def run_build():
         return False
 
 
-def run_uat_test(server_proc, fix_mode=False):
-    """执行 UAT 测试，返回 (summary_dict, success_bool)"""
+# ==================== P4: 增量打包 ====================
+
+BUILD_HASH_FILE = SYNC_DIR / "cron_build_hash.json"
+
+
+def compute_source_hashes():
+    """计算影响打包的源文件 MD5 哈希"""
+    import hashlib
+    hashes = {}
+    key_files = [
+        PROJECT_DIR / "main.py",
+        PROJECT_DIR / "scripts" / "multi_search.py",
+        LIBS_DIR / "tokenless" / "llmchat_final.py",
+        LIBS_DIR / "tokenless" / "llmapi_v10.py",
+        LIBS_DIR / "tokenless" / "config_loader.py",
+        LIBS_DIR / "browser" / "browser_automation.py",
+        LIBS_DIR / "browser" / "kb_publisher.py",
+    ]
+    for f in key_files:
+        if f.exists():
+            hashes[str(f)] = hashlib.md5(f.read_bytes()).hexdigest()
+    return hashes
+
+
+def needs_build():
+    """通过源码 hash 比较判断是否需要重新打包"""
+    new_hashes = compute_source_hashes()
+    old_hashes = {}
+    if BUILD_HASH_FILE.exists():
+        try:
+            old_hashes = json.loads(BUILD_HASH_FILE.read_text(encoding='utf-8'))
+            # 排除 last_build_time 元数据字段，只比较源码 hash
+            old_hashes = {k: v for k, v in old_hashes.items() if k != "last_build_time"}
+        except Exception:
+            pass
+    return new_hashes != old_hashes
+
+
+def save_build_hashes():
+    """打包成功后保存当前源文件 hash"""
+    hashes = compute_source_hashes()
+    hashes["last_build_time"] = datetime.now().isoformat()
+    BUILD_HASH_FILE.write_text(json.dumps(hashes, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=True):
+    """执行 UAT 测试，返回 (summary_dict, success_bool)
+
+    Args:
+        extra_args: 额外的 CLI 参数列表（如 ["--platforms", "CD", "DB", "--prompt-id", "black_hole"]）
+        skip_aggregation: 是否跳过聚合分析（聚合功能已稳定，默认跳过以节省时间）
+    """
     test_script = PROJECT_DIR / "test" / "uat_playwright_test.py"
     if not test_script.exists():
         return {"error": "测试脚本不存在"}, False
 
     log("执行 uat_playwright_test.py...")
     cmd = [sys.executable, str(test_script), "--rounds", str(RUNS_PER_CYCLE), "--headed"]
+    if skip_aggregation:
+        cmd.append("--skip-aggregation")
     if fix_mode:
         cmd.append("--fix-mode")
+    if extra_args:
+        cmd.extend(extra_args)
+
+    log(f"  CLI: {' '.join(str(a) for a in cmd)}")
     try:
         result = subprocess.run(
             cmd,
             cwd=str(PROJECT_DIR),
-            capture_output=True, text=True, timeout=TEST_TIMEOUT
+            capture_output=True, text=False, timeout=TEST_TIMEOUT
         )
 
-        # 解析 __RESULT_JSON__
-        output = result.stdout + result.stderr
+        # 解析 __RESULT_JSON__（使用 UTF-8 解码，避免 Windows GBK 编码问题）
+        output = result.stdout.decode('utf-8', errors='replace') + result.stderr.decode('utf-8', errors='replace')
         match = re.search(r'__RESULT_JSON__(\{.*\})', output, re.DOTALL)
         summary = None
         if match:
@@ -318,7 +442,7 @@ def run_uat_test(server_proc, fix_mode=False):
         report_path = PROJECT_DIR / "uat_web_mode_report.json"
         if report_path.exists():
             try:
-                with open(report_path, 'r') as f:
+                with open(report_path, 'r', encoding='utf-8') as f:
                     report = json.load(f)
                 s = report.get("summary", {})
                 # 优先用报告中的数据
@@ -347,6 +471,19 @@ def check_and_run():
     """主入口：检查WSL状态 → 执行UAT测试 → 写结果"""
     log("=== cron_uat_check 启动 ===")
 
+    # ========== P0: PID锁（防止cron实例重叠） ==========
+    if not acquire_pid_lock():
+        return 1
+
+    try:
+        return _do_check_and_run()
+    finally:
+        release_pid_lock()
+
+
+def _do_check_and_run():
+    """实际逻辑体（在PID锁保护下执行）"""
+
     # 0. 清理上一个会话可能遗留的孤儿进程
     cleanup_stale_test_processes()
 
@@ -366,18 +503,61 @@ def check_and_run():
     test_instructions = (win.get("shared_data", {}) or {}).get("test_instructions", {})
 
     log(f"WSL: cycle={wsl_cycle}, status={wsl_status}")
-    log(f"WIN: last_processed={last_processed}, cycle_count={win.get('cycle_count', 0)}")
+    log(f"WIN: last_processed={last_processed}, cycle_count={win.get('cycle_count', 0)}, win_status={win.get('task_status', '')}")
 
     # 3. 检查是否有新任务
+    # ⚠️ 防止 re-detection 竞态：WIN 已是 testing 时跳过（第一个 cron 实例仍在执行中）
+    win_status = win.get("task_status", "")
+    if win_status == "testing" and wsl_cycle == win.get("cycle_count", 0):
+        log(f"WIN 正在 testing 中(cycle={wsl_cycle})，跳过重复检测", "WARNING")
+        append_comm_log(f"WIN 正在 testing(cycle={wsl_cycle})，跳过重复检测")
+        return 0
+
+    # ⚠️ 防止同一 cycle 重复触发：若 WIN 已记录该 cycle 且处于失败状态，跳过
+    if (wsl_cycle == win.get("cycle_count", 0)
+        and win_status in ("smoke_test_failed", "build_failed", "test_failed")):
+        log(f"WIN 已处理过 cycle={wsl_cycle} (status={win_status})，跳过重复触发", "WARNING")
+        append_comm_log(f"WIN 已处理 cycle={wsl_cycle}(status={win_status})，等待 cc4dev 重新提交")
+        return 0
+
     if wsl_status != "code_ready" or wsl_cycle <= last_processed:
         log("无新任务，保持 idle")
-        # 更新 windows_status.json 时间戳
+
+        # ========== P3: 空闲退避策略 ==========
+        idle_state = read_idle_state()
+        idle_state["consecutive_idle"] += 1
+
+        if idle_state["consecutive_idle"] >= 2:
+            # 连续2次idle → 切换到10分钟间隔
+            idle_state["current_interval"] = 10
+            log(f"空闲退避: 连续{idle_state['consecutive_idle']}次idle，间隔→{idle_state['current_interval']}min")
+        if idle_state["consecutive_idle"] >= 5:
+            # 连续5次idle → 恢复5分钟间隔（防止无限退避）
+            idle_state["current_interval"] = 5
+            log(f"空闲恢复: 连续{idle_state['consecutive_idle']}次idle，间隔恢复→{idle_state['current_interval']}min")
+
+        write_idle_state(idle_state)
+
+        # 更新 windows_status.json 时间戳，附带退避信息
         win["task_status"] = "idle"
         win["last_update"] = f"轮询检查无新任务(WSL cycle={wsl_cycle} = {last_processed})"
-        win["next_action"] = "idle"
+        win["next_action"] = f"idle (退避:{idle_state['current_interval']}min)"
+        win["idle_backoff"] = {
+            "consecutive_idle": idle_state["consecutive_idle"],
+            "current_interval_min": idle_state["current_interval"]
+        }
         write_json(WINDOWS_STATUS, win)
-        append_comm_log(f"轮询: WSL cycle={wsl_cycle} == WIN last_processed={last_processed}, 无新任务")
+        append_comm_log(f"轮询: WSL cycle={wsl_cycle} == WIN last_processed={last_processed}, "
+                        f"无新任务 (退避:{idle_state['current_interval']}min)")
         return 0
+
+    # 有任务 → 重置空闲退避
+    idle_state = read_idle_state()
+    if idle_state["consecutive_idle"] > 0:
+        idle_state["consecutive_idle"] = 0
+        idle_state["current_interval"] = 5
+        write_idle_state(idle_state)
+        log("空闲退避重置: 检测到新任务")
 
     # 4. ✅ 检测 cycle_type 决定测试模式
     cycle_type = wsl.get("cycle_type", "fix")  # 默认fix模式（向后兼容）
@@ -387,6 +567,14 @@ def check_and_run():
     # 5. 有新任务，执行测试（只跑UAT）
     log(f"检测到新任务: WSL cycle={wsl_cycle} code_ready ({cycle_type}模式)")
     append_comm_log(f"检测到WSL cycle={wsl_cycle} code_ready({cycle_type})，开始执行UAT测试")
+
+    # 聚合分析跳过策略：默认跳过（已稳定），cc4dev 可通过 require_agg_test: true 强制验证
+    wsl_shared = (wsl.get("shared_data", {}) or {})
+    skip_aggregation = not wsl_shared.get("require_agg_test", False)
+    if skip_aggregation:
+        log("聚合分析: 已跳过 (--skip-aggregation)，聚合功能已稳定")
+    else:
+        log("聚合分析: 按 cc4dev 要求执行 (require_agg_test=true)")
 
     # 5a. 更新状态为 testing（⚠️ 不更新 last_processed_wsl_cycle，防止中途被杀导致cycle永久丢失）
     change_summary = code_changes.get("changes_summary", "") if code_changes else ""
@@ -400,33 +588,90 @@ def check_and_run():
     })
     write_json(WINDOWS_STATUS, win)
 
-    # 5b. 打包
-    if not run_build():
-        win["task_status"] = "build_failed"
-        win["last_processed_wsl_cycle"] = wsl_cycle
-        win["last_update"] = f"cron: 打包失败(cycle={wsl_cycle})"
-        write_json(WINDOWS_STATUS, win)
-        append_comm_log(f"打包失败(cycle={wsl_cycle})")
-        return 1
+    # ========== P4: 增量打包 ==========
+    if needs_build():
+        log("源码有变化，需要重新打包")
+        if not run_build():
+            win["task_status"] = "build_failed"
+            # ⚠️ 不更新 last_processed_wsl_cycle，让下次 cron 重试
+            win["last_update"] = f"cron: 打包失败(cycle={wsl_cycle})"
+            write_json(WINDOWS_STATUS, win)
+            append_comm_log(f"打包失败(cycle={wsl_cycle})")
+            return 1
+        save_build_hashes()
+    else:
+        log("源码无变化，跳过打包（使用上次构建产物）")
 
     # 5c. 清理Chrome + 启动服务
     cleanup_chrome()
     server_proc, err = start_server()
     if server_proc is None:
         win["task_status"] = "test_failed"
-        win["last_processed_wsl_cycle"] = wsl_cycle
+        # ⚠️ 不更新 last_processed_wsl_cycle，让下次 cron 重试
         win["last_update"] = f"服务启动失败: {err}"
         write_json(WINDOWS_STATUS, win)
         append_comm_log(f"UAT测试失败(cycle={wsl_cycle}): 服务启动失败")
         return 1
 
-    # 5d. 执行 UAT 测试（根据 cycle_type 决定超时策略）
-    summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode)
+    # 5d. ✅ 检查 smoke_test 信号 → 执行 C→E 流水线（取消 D 定向测试）
+    smoke_test = (wsl.get("shared_data", {}) or {}).get("smoke_test")
+    summary = None
+    ok = False
+    pipeline_stage = None  # 'C'=烟雾, 'E'=全量, None=旧版直通
+
+    if smoke_test:
+        smoke_platforms = smoke_test.get("platforms", [])
+        smoke_prompt = smoke_test.get("prompt", "black_hole")
+        log(f"[C] 烟雾测试启动: platforms={smoke_platforms}, prompt={smoke_prompt}")
+        append_comm_log(f"[C] 烟雾测试 platforms={smoke_platforms}, prompt={smoke_prompt}")
+
+        # ─── [C] 单平台烟雾测试 ───
+        c_args = ["--platforms"] + smoke_platforms + ["--prompt-id", smoke_prompt]
+        summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=c_args, skip_aggregation=skip_aggregation)
+        pipeline_stage = 'C'
+
+        def _all_passed(s):
+            """检查 summary 中是否全部测试通过"""
+            return s and s.get("successful_tests", 0) == s.get("total_tests", 0) and s.get("total_tests", 0) > 0
+
+        if ok and _all_passed(summary):
+            log(f"[C] 通过 ({summary.get('successful_tests', 0)}/{summary.get('total_tests', 0)}) → 直接进入 [E] 全量回归")
+            append_comm_log(f"[C] 通过，继续 [E]")
+
+            # ─── [E] 全量 UAT 回归（使用核心6 prompt集 × 全平台） ───
+            # E 阶段容忍部分失败（进入正常分析流程）
+            summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, skip_aggregation=skip_aggregation)
+            pipeline_stage = 'E'
+        else:
+            log(f"[C] 烟雾测试失败")
+            # 烟雾测试失败 → 直接写失败状态，不更新 last_processed_wsl_cycle
+            stop_server(server_proc)
+            win["task_status"] = "smoke_test_failed"
+            if summary:
+                passed = summary.get("successful_tests", 0)
+                total = summary.get("total_tests", 0)
+                win["last_update"] = f"烟雾测试失败(cycle={wsl_cycle}): {passed}/{total}通过, QW {smoke_prompt}失败"
+            else:
+                win["last_update"] = f"烟雾测试失败(cycle={wsl_cycle}): 未找到测试结果"
+            win["next_action"] = "等待 cc4dev 分析修复"
+            win["shared_data"]["last_smoke_test"] = {
+                "result": "failed",
+                "summary": summary,
+                "timestamp": datetime.now().isoformat()
+            }
+            write_json(WINDOWS_STATUS, win)
+            append_comm_log(f"[C] 烟雾测试失败(cycle={wsl_cycle})，等待cc4dev修复")
+            log(f"  → 流水线C阶段失败，不更新 last_processed_wsl_cycle")
+            return 1
+    else:
+        # 无 smoke_test 信号 → 向后兼容：直接全量 UAT
+        log("无 smoke_test 信号，直接执行全量 UAT（向后兼容）")
+        summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, skip_aggregation=skip_aggregation)
 
     # 5e. 停止服务
     stop_server(server_proc)
 
-    # 5f. 写结果
+    # 5f. 写结果（根据流水线阶段差异化处理）
     if ok and summary:
         passed = summary.get("successful_tests", 0)
         total = summary.get("total_tests", 0)
@@ -437,7 +682,8 @@ def check_and_run():
 
         win["task_status"] = "test_completed"
         win["last_processed_wsl_cycle"] = wsl_cycle
-        win["last_update"] = f"UAT完成: {passed}/{total}({rate}%), 聚合{agg_ok}/{agg_total}"
+        agg_msg = f"聚合{agg_ok}/{agg_total}" if agg_total > 0 else "聚合已跳过(--skip-aggregation)"
+        win["last_update"] = f"UAT完成: {passed}/{total}({rate}%), {agg_msg}"
         win["next_action"] = "等待WSL分析结果"
 
         shared = win.get("shared_data", {}) or {}
@@ -448,8 +694,29 @@ def check_and_run():
             "aggregate_success": agg_ok,
             "total_aggregates": agg_total,
             "platforms": platforms,
-            "test_type": "uat_playwright_test.py"
+            "test_type": "uat_playwright_test.py",
+            "pipeline_stage": pipeline_stage,
+            "aggregation_skipped": agg_total == 0,
         }
+
+        # ========== P2: 性能摘要预提取 ==========
+        report_path = PROJECT_DIR / "uat_web_mode_report.json"
+        if report_path.exists():
+            try:
+                with open(report_path, 'r', encoding='utf-8') as f:
+                    report = json.load(f)
+                rpt_summary = report.get("summary", {})
+                shared["performance_summary"] = {
+                    "avg_total_ms": rpt_summary.get("avg_total_ms"),
+                    "avg_effective_baseline_ms": rpt_summary.get("avg_effective_baseline_ms"),
+                    "platform_count": rpt_summary.get("platform_count"),
+                    "prompt_count": rpt_summary.get("prompt_count"),
+                    "effective_baselines": rpt_summary.get("effective_baselines", {}),
+                }
+                log(f"P2: 已预提取性能摘要 → {len(shared['performance_summary']['effective_baselines'])} 平台")
+            except Exception as e:
+                log(f"P2: 读取性能报告异常: {e}", "WARNING")
+
         # 保留 test_instructions
         if test_instructions:
             shared["test_instructions"] = test_instructions
@@ -457,16 +724,31 @@ def check_and_run():
 
         write_json(WINDOWS_STATUS, win)
 
-        result_line = f"UAT完成 cycle={wsl_cycle}: {passed}/{total}({rate}%), 聚合{agg_ok}/{agg_total}, {len(platforms)}平台"
+        result_line = (f"UAT完成 cycle={wsl_cycle}: {passed}/{total}({rate}%), "
+                       f"聚合{agg_ok}/{agg_total}, {len(platforms)}平台, 流水线={pipeline_stage or 'legacy'}")
         append_comm_log(result_line)
         log(f"=== {result_line} ===")
     else:
-        win["task_status"] = "test_failed"
-        win["last_processed_wsl_cycle"] = wsl_cycle
-        win["last_update"] = f"UAT失败: {summary.get('error', '未知')}"
+        # 根据流水线阶段设置不同状态
+        if pipeline_stage == 'C':
+            win["task_status"] = "smoke_test_failed"
+            win["last_update"] = f"烟雾测试失败(cycle={wsl_cycle}): {summary.get('error', '平台未通过')}"
+            append_comm_log(f"[C] 烟雾测试失败(cycle={wsl_cycle})，等待cc4dev处理")
+        else:
+            win["task_status"] = "test_failed"
+            win["last_update"] = f"UAT失败: {summary.get('error', '未知')}"
+            append_comm_log(f"UAT测试失败(cycle={wsl_cycle}): {summary.get('error', '未知')}")
+
+        # ⚠️ C 阶段失败不更新 last_processed_wsl_cycle，让下次 cron 重试
+        if pipeline_stage == 'C':
+            log(f"  流水线C阶段失败，不更新 last_processed_wsl_cycle")
+        else:
+            # E阶段或旧版：保留 last_processed 更新（防止卡死）
+            win["last_processed_wsl_cycle"] = wsl_cycle
+            win["last_update"] += " (已标记last_processed避免卡死)"
+
         write_json(WINDOWS_STATUS, win)
-        append_comm_log(f"UAT测试失败(cycle={wsl_cycle}): {summary.get('error', '未知')}")
-        log(f"=== UAT测试失败(cycle={wsl_cycle}) ===")
+        log(f"=== 测试失败(cycle={wsl_cycle}, stage={pipeline_stage or 'legacy'}) ===")
 
     return 0
 

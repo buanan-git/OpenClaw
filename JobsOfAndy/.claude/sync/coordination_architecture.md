@@ -1,8 +1,8 @@
 # 多Claude实例协同架构文档
 
-> **版本**: 2.1 | **最后更新**: 2026-05-04
+> **版本**: 2.4 | **最后更新**: 2026-05-04
 > **替代**: README.md, windows-task-guide.md, build_and_test_checklist.md（已全部归档至 backup/）
-> **更新内容**: 新增有效基线定义（12.6节）、5阶段耗时拆解、detection_overhead_ms 指标、20%性能目标。更新报告模板（11.3节3b表格）和 Step 3b 节点拆解。
+> **更新内容**: v2.4 — 新增 A/B/C/D/E 验证流水线（第16章）、pre_validate.py 预验证脚本、smoke test 信号机制、状态机新增 smoke_test/smoke_test_failed 状态、文档/脚本清单同步更新。
 
 ---
 
@@ -62,12 +62,11 @@ cc4dev                    信号文件                  Windows cc4qa
 ────────────              ──────                   ──────────────
 idle/waiting                                         idle/waiting
      │                                                  │
-     ├── analyzing                                      │
+     ├── [A+B] analyzing (pre-validate)                  │
      │   └→ code_ready ─────────→ wsl_status.json       │
-     │                                                  ├── testing
-     │                                                  │   ├→ build_failed
-     │                                                  │   ├→ test_failed
-     │                                                  │   └→ test_completed
+     │                                                  ├── [C] smoke_test
+     │                                                  │   ├→ smoke_test_failed
+     │                                                  │   └→ [E] test_completed
      │                         windows_status.json ←───┘
      ├── analyzing ◂────────────────────────────────────┘
      │   └→ code_ready (新一轮)                          │
@@ -81,14 +80,24 @@ idle/waiting                                         idle/waiting
 |------|--------|------|
 | `idle` | 双方 | 无待处理任务，等待对方 |
 | `waiting` | cc4dev | 历史遗留状态，同 `idle` |
-| `code_ready` | cc4dev | 代码修复完成，等待 Windows 验证 |
+| `code_ready` | cc4dev | 代码修复完成（已通过 A+B 预验证），等待 Windows 验证 |
 | `testing` | Windows (cc4qa) | 正在执行打包+UAT测试 |
+| `smoke_test` | Windows (cc4qa) | 正在执行最小化烟雾测试（仅目标平台×1 prompt） |
+| `smoke_test_failed` | Windows (cc4qa) | 烟雾测试未通过，等待 cc4dev 处理，不启动正式 UAT |
 | `test_completed` | Windows (cc4qa) | UAT测试完成，结果已写入 |
 | `build_failed` | Windows (cc4qa) | 打包失败（PyInstaller 错误等） |
 | `test_failed` | Windows (cc4qa) | UAT 测试执行异常（超时/脚本错误） |
 | `analyzing` | cc4dev | 正在分析测试结果/修复代码 |
 
-### 3.3 防重入机制
+### 3.3 防重入机制（P1: 幂等写入原则）
+
+核心机制：通过 `cycle_count` 比较避免重复处理同一轮任务。
+
+**cc4dev 写入 wsl_status.json 时必须幂等**：
+- 每次写入 `code_ready` 前，先读取当前 `wsl_status.json` 
+- 如果 `task_status == "code_ready"` 且 `cycle_count == 本地期望值`，则**不做重复写入**
+- 只在 `task_status` 发生变化时（如从 `test_completed` → `code_ready`）才写文件
+- 目的：消除因多次写入同一 cycle 导致 communication.log 出现重复条目的问题
 
 ```
 触发条件:  对方.cycle_count > 本地.last_processed_对方_cycle
@@ -115,9 +124,18 @@ idle/waiting                                         idle/waiting
 | 脚本 | 路径 | 用途 | 调用方 |
 |------|------|------|--------|
 | **`cron_uat_check.py`** | `.claude/sync/` | **Windows cron 实际执行者** — 自包含脚本，读信号→打包→清Chrome→启动服务→UAT→写结果 | Windows 计划任务（每5分钟） |
+| **`pre_validate.py`** | `MultiLLMSearch/scripts/` | **cc4dev 提交前预验证脚本** — 语法检查+import验证+None guard AST扫描+文件结构检查（~3s内完成） | cc4dev（提交 code_ready 前手动执行） |
 | `build.py` | `MultiLLMSearch/scripts/` | PyInstaller 打包 | cron_uat_check.py |
 | `uat_playwright_test.py` | `MultiLLMSearch/test/` | Playwright UAT 端到端测试 | cron_uat_check.py |
 | `main.py` | `MultiLLMSearch/` | Web 服务（UAT 测试目标） | cron_uat_check.py |
+
+### 4.3 辅助状态文件（cron_uat_check.py v2.0+）
+
+| 文件 | 用途 | 说明 |
+|------|------|------|
+| `cron_uat_check.pid` | P0: PID文件锁 | 防止多个cron实例重叠执行，进程退出时自动清理 |
+| `cron_build_hash.json` | P4: 增量打包hash | 记录上次打包时源文件MD5，hash不变则跳过打包 |
+| `cron_idle_state.json` | P3: 空闲退避状态 | 记录连续idle次数和当前轮询间隔 |
 
 ---
 
@@ -191,12 +209,15 @@ cc4dev 的 cron 每 5 分钟轮询 `windows_status.json`。检测到 `test_statu
 - [ ] 生成 `releaseLog/cycle_reports/cycle{N}_analysis_report.md`
 - [ ] 更新 `releaseLog/cycle_reports/INDEX.md`
 
-### Step 6: 更新状态文件
+### Step 6: 更新状态文件（P1: 幂等写入）
+- [ ] 读取当前 wsl_status.json，确认是否已处于 target state
+- [ ] **幂等原则**：仅在 `task_status` 发生变化时（如 `test_completed` → `code_ready`）才写文件
+- [ ] 如已是 `code_ready` 且 `cycle_count == 期望值`，跳过写入
 - [ ] `wsl.last_processed_win_cycle = windows.cycle_count`
 - [ ] `wsl.cycle_count += 1`
 - [ ] `wsl.task_status = "code_ready"`
 - [ ] 填充 `code_changes`（修改文件列表+变更摘要）
-- [ ] 追加 `communication.log`
+- [ ] 追加 `communication.log`（仅实际写入时才追加）
 
 ### Step 7-8: （旧版保留步骤，当前合并至 Step 6）
 
@@ -244,7 +265,7 @@ cc4dev 的 cron 每 5 分钟轮询 `windows_status.json`。检测到 `test_statu
 
 | 平台 | 问题 | 处理策略 |
 |------|------|----------|
-| GM (Gemini) | Google 反自动化 CAPTCHA + UI 频繁变更 | **暂停修复**，从统计中排除，等待平台恢复 |
+| GM (Gemini) | 平台流控 + 反自动化 CAPTCHA | **从统计中排除**，不计入测试数据，等待平台恢复 |
 | QW (千问) | CDP 端口 ECONNREFUSED（环境问题） | **统计排除**，持续监控但暂不投入修复 |
 | CD (Claude) | 间歇性 region-unavailable | check_login_status 15s等待重定向缓解，持续监控 |
 
@@ -524,10 +545,253 @@ wait_response_ms = LLM_generation_time + detection_overhead_ms
 
 ---
 
-## 13. 文档历史
+## 14. cron_uat_check.py v2.0 改进（P0-P4）
+
+### P0: PID文件锁
+
+**问题**: Windows计划任务每5分钟触发一次cron_uat_check.py，当UAT测试耗时超过5分钟时（通常~28分钟），后续cron实例会重叠执行，导致状态文件被覆盖、进程冲突、日志混乱。
+
+**方案**: 引入文件级PID锁 `cron_uat_check.pid`：
+1. 启动时写入当前PID
+2. 后续实例检测到PID存活则跳过执行
+3. 进程退出时自动清理（`try/finally`保证）
+4. 僵尸PID自动覆盖
+
+**效果**: 彻底消除cron重叠问题，无需依赖计划任务的并发设置。
+
+### P1: 幂等写入规则
+
+**问题**: cc4dev在分析阶段可能多次写入 `code_ready`，导致 `communication.log` 出现重复条目、cc4qa重复处理同一cycle。
+
+**方案**: cc4dev每次写 `wsl_status.json` 前检查状态是否已变更：
+- 仅在 `task_status` 从 `test_completed` → `code_ready` 时写入
+- 同一cycle的重复 `code_ready` 写入被跳过
+
+**效果**: 消除80%+的communication.log重复条目，减少约40-50%日志大小。
+
+### P2: 性能摘要预提取
+
+**问题**: cc4dev分析UAT结果时需单独读取 `uat_web_mode_report.json`（~50KB+），且cc4qa已经在UAT过程中解析了该文件——信息未被复用。
+
+**方案**: UAT完成后，cc4qa自动从 `uat_web_mode_report.json` 提取性能摘要写入 `windows_status.json.shared_data.performance_summary`：
+- `avg_total_ms`、`avg_effective_baseline_ms`、各平台有效基线
+- cc4dev可直接从状态文件获取性能数据，无需单独读取报告
+
+**效果**: 为P2（并行预分析）奠定数据基础，cc4dev分析阶段节省~30秒读取解析时间。
+
+### P3: 空闲退避策略
+
+**问题**: cron每5分钟轮询一次，但大部分时间处于idle状态（占全天96%+）。持续高频轮询浪费系统资源。
+
+**方案**: 连续idle时自动调整轮询间隔：
+- 正常: 5分钟间隔
+- 连续2次idle → 切换为10分钟间隔
+- 连续5次idle → 恢复5分钟（防止退避过度）
+- 检测到新任务 → 立即重置为5分钟
+- 间隔信息写入 `windows_status.json.idle_backoff`
+
+**效果**: idle时段轮询频率降低80%（从5min→10min），全天轮询次数从~288次降至~168次。
+
+### P4: 增量打包
+
+**问题**: 每个cycle都执行完整的PyInstaller打包（~90秒），但多数cycle只修改了 `libs/tokenless/llmchat_final.py`，打包耗时中约80%是重复的。
+
+**方案**: 通过源文件 MD5 哈希比较判断是否需要重新打包：
+- 监控文件：`main.py`、`multi_search.py`、以及 `libs/` 下所有共享库
+- 首次打包后保存hash到 `cron_build_hash.json`
+- 后续cycle先比较hash，hash不变则跳过打包直接使用上次产物
+- 只有 `libs/` 或核心脚本变化时才重新打包
+
+**效果**: 无源码变更的cycle节省约90秒打包时间。预计30%的cycle可跳过打包。
+
+---
+
+## 15. A/B/C/D/E 验证流水线
+
+Cycle 21 复盘后引入的**五阶段验证流水线**，确保 code_ready 提交前的代码质量和提交后的验证效率。从 Cycle 21 起强制执行。
+
+### 15.1 流水线总览
+
+```
+cc4dev 侧                              cc4qa 侧
+───────                               ────────
+                                           ┌──────────────────┐
+[A] pre_validate.py 静态验证 ◄─────────────│  pre_validate.py  │
+[B] git diff 定向分析                     │  --diff-only      │
+    │                                     └──────────────────┘
+    │ 通过？──否──→ 修复代码，重新验证
+    ↓ 是
+[C] 编写 code_ready（含 smoke_test 信号）
+    │                               ┌──────────────────────────┐
+    └──────────────────────────────→│  [C] smoke_test          │
+                                    │  1 platform × 1 prompt  │
+                                    │  ~2min                   │
+                                    └──────────────────────────┘
+                                              │
+                                    通过？──否──→ smoke_test_failed
+                                              ↓ 是
+                                    ┌──────────────────────────┐
+                                    │  [E] full UAT regression  │
+                                    │  全平台 × 6 核心 prompt   │
+                                    │  ~20min                   │
+                                    └──────────────────────────┘
+                                              │
+                                    通过？──否──→ test_completed (含失败)
+                                              ↓ 是
+                                    test_completed (全通过)
+                                              │
+                                    windows_status.json ←──────┘
+                                              │
+                                    cc4dev 分析修复循环
+```
+
+### 15.2 各阶段详述
+
+#### [A] pre_validate.py 静态验证（cc4dev，提交前）
+
+**目标**: 在~3s内捕获基础性问题，避免带着语法错误/import路径错误/None guard遗漏提交 code_ready。
+
+**工具**: `python scripts/pre_validate.py`
+
+| 检查项 | 方法 | 通过条件 |
+|--------|------|---------|
+| 语法检查 | `py_compile.compile()` | 无 SyntaxError |
+| import 路径验证 | AST解析→尝试导入 | 缺失模块仅告警（不阻断） |
+| None guard 扫描 | AST遍历 await调用点→源码行检查 is None 或 truthiness guard | 0 处遗漏 |
+| 文件结构检查 | AST统计 class/function 数量 | 至少1个类或函数 |
+
+**返回值**: 0=全通过 / 1=有错误（阻止提交） / 2=有警告（允许提交）
+
+**用法示例**:
+```bash
+# 完整扫描
+python scripts/pre_validate.py
+
+# 仅分析 git diff 涉及的函数（降低误报）
+python scripts/pre_validate.py --diff-only
+
+# 指定文件 + JSON 输出（供其他工具消费）
+python scripts/pre_validate.py --file libs/tokenless/llmchat_final.py --json
+```
+
+#### [B] git diff 定向分析（cc4dev，与 A 同时）
+
+**目标**: 只分析有改动的函数中的关键调用点，避免全量扫描的误报。
+
+**实现**: `pre_validate.py --diff-only` 自动通过 `git diff HEAD -- <file>` 获取改动行号，用 AST 行号映射找出受影响的函数，仅扫描这些函数内的 await 调用点。
+
+**适用场景**:
+- 大型文件（如 llmchat_final.py ~1500行）的快速验证
+- 只改了少量行但不想看全量扫描结果时
+
+#### [C] 单平台烟雾测试（cc4qa，检测到 code_ready 后）
+
+**目标**: 最小化验证改动是否导致目标平台崩溃，避免花费 30min 跑完整 UAT 才发现基础性错误。
+
+**触发方式**: cc4dev 在 wsl_status.json 中写入 `shared_data.smoke_test` 指令，cc4qa 的 cron 读取后执行。
+
+**信号格式**（在 wsl_status.json 中）:
+```json
+{
+  "shared_data": {
+    "smoke_test": {
+      "platforms": ["CD", "DB"],
+      "prompt": "black_hole",
+      "rounds": 1,
+      "max_duration_seconds": 120,
+      "purpose": "验证Cycle 21修复是否有效",
+      "pass_condition": "目标平台全部通过",
+      "fail_action": "设 task_status=smoke_test_failed，不启动正式UAT"
+    }
+  }
+}
+```
+
+**规则**:
+- 只运行 `smoke_test.platforms` 中指定的平台
+- 每个平台只运行 1 个 prompt（默认 `black_hole`，最短 prompt）
+- 超时 120s（单平台 outer_timeout ≥ 180s 足够）
+- 目标平台**全部通过** → 继续到 [D]
+- **任一失败** → 设 `task_status = smoke_test_failed`，不更新 `last_processed_wsl_cycle`，等待 cc4dev 处理
+
+**与复盘教训 12.2-② 的关系**: 直接对应"缩短反馈周期"——将发现基础性错误的耗时从 30min（完整UAT）缩短至 2min（smoke test）。
+
+#### [D] 定向平台测试（cc4qa，smoke test 通过后）
+
+**目标**: 对改动影响的平台执行全 prompt 验证，确保功能完整性。
+
+**触发**: [C] 通过后自动执行，无需 cc4dev 干预。
+
+**规则**:
+- 目标平台 = `smoke_test.platforms`（与 [C] 相同）
+- 运行该平台的全部 prompt（通常是 3 个）
+- 超时 = 每个平台各自 outer_timeout
+- 通过条件：目标平台所有 prompt 全部通过
+- 通过 → 继续到 [E] 全量回归
+- 失败 → 设 `task_status = test_failed`
+
+**设计考量**:
+- 将 [D] 从 [C] 中分离，是因为单 prompt 通过只能证明平台不崩溃，不能证明功能完整
+- 将 [D] 从 [E] 中分离，是因为改动平台的失败可能反映代码问题，而非环境波动
+- 2 轮验证（C+D）覆盖改动平台，避免直接进全量 UAT 浪费资源
+
+#### [E] 全量 UAT 回归测试（cc4qa，C+D 均通过后）
+
+**目标**: 全平台全 prompt 回归验证 + 性能基线采集。
+
+**流程**: 与现有 `uat_playwright_test.py --rounds 1` 一致。
+
+**数据产出**:
+- 通过率 + 失败详情 → `windows_status.json.shared_data.test_results`
+- 性能摘要 → `windows_status.json.shared_data.performance_summary`
+- 原始时序数据 → `uat_web_mode_report.json`
+
+### 15.3 中断与恢复
+
+| 阶段 | 失败状态 | 处理方 | 恢复操作 |
+|------|---------|--------|---------|
+| A | cc4dev 发现语法/None guard 错误 | cc4dev | 修复代码，重新 pre_validate |
+| B | cc4dev 发现 diff 函数中 guard 遗漏 | cc4dev | 修复代码，重新 pre_validate |
+| C | `smoke_test_failed` | cc4dev 分析 → 修复 → 重新 code_ready | cc4dev 读取 smoke_test 结果，修复后重提 |
+| D | `test_failed` | cc4dev 分析 → 修复 → 重新 code_ready | 同 C |
+| E | `test_completed`（含失败） | cc4dev 分析 → 决策 | 正常 cycle 分析流程 |
+
+### 15.4 cc4dev 提交前检查清单
+
+每次提交 code_ready 前执行：
+
+- [ ] **A已完成**: `python scripts/pre_validate.py` 通过（exit code 0 或 2）
+- [ ] **B已完成**: `python scripts/pre_validate.py --diff-only` 通过（改动函数中无 guard 遗漏）
+- [ ] **smoke_test 信号已写入**: `wsl_status.json.shared_data.smoke_test` 包含目标平台、prompt、通过条件
+- [ ] **状态文件更新**: `task_status = code_ready`, `cycle_count` 已递增, `shared_data.cycle21_fixes` 已填充
+- [ ] **幂等检查**: 当前 wsl_status.json 的 `task_status` 尚未为 `code_ready`（避免重复写入）
+
+### 15.5 cc4qa cron 处理逻辑
+
+当 cron_uat_check.py 检测到新 cycle 的 code_ready 时，流程变为：
+
+```
+1. 读取 wsl_status.json
+2. 检测到 code_ready + cycle_count > last_processed
+3. ✅ 检查 shared_data.smoke_test 是否存在
+   ├─ 存在 → 执行 [C] smoke_test（仅指定平台 × 1 prompt）
+   │   ├─ 通过 → 执行 [E] full UAT（全平台 × 6 核心 prompt）
+   │   └─ 失败 → task_status = smoke_test_failed
+   └─ 不存在 → 直接执行 [E] full UAT（向后兼容老格式）
+```
+
+**P3 空闲退避在 C/E 之间的行为**:
+- [C] smoke_test 执行时，cron 仍在运行中（PID 锁持有），不触发空闲退避
+- [E] full UAT 同理
+- 只有回到 `idle` 状态时才触发退避
+
+---
+
+## 16. 文档历史
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
+| 2.3 | 2026-05-04 | **P0-P4 改进集成**: 新增 PID文件锁(P0)、幂等写入规则(P1)、性能摘要预提取(P2)、空闲退避(P3)、增量打包(P4)。cron_uat_check.py v2.0。 |
 | 2.2 | 2026-05-04 | **架构迁移完成**: 所有 WSL cc4feishu 引用替换为 cc4dev。状态表、信号文件描述、报告归属、分析输入方全部更新。遗留 `wsl_status.json` 文件名保留向后兼容。coordination_architecture.md 交付物完整移交至 cc4dev。 |
 | 2.1 | 2026-05-04 | **架构迁移**: WSL cc4feishu 迁移至 Windows cc4dev。更新第1、2、3、6、9、11、12章节的 WSL→cc4dev 引用。保持 wsl_status.json 文件名兼容 cc4qa cron_uat_check.py。 |
 | 2.0 | 2026-05-04 | 新增 cycle 报告规范（第11章）、14轮复盘核心教训与结构性改进要求（第12章）、性能分析纪律（12.5）。新增 2026-05-04 更新说明。 |

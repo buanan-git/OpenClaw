@@ -136,6 +136,16 @@ TEST_PROMPTS = [
     {"id": "dna_basic", "text": "DNA复制的过程是怎样的？请用通俗易懂的方式解释", "length": "中"},
 ]
 
+# 核心回归 prompt 集：短中长各 2 个，覆盖技术与生活常识领域
+CORE_PROMPTS = [
+    {"id": "ai_intro", "text": "简述人工智能", "length": "短"},
+    {"id": "black_hole", "text": "用通俗的语言解释黑洞是什么，它是如何形成的", "length": "短"},
+    {"id": "python_vs_java", "text": "对比Python和Java的编程语言特性、适用场景和性能差异", "length": "中"},
+    {"id": "climate_change", "text": "全球变暖的主要原因是什么？我们每个人可以做什么来减少碳排放？", "length": "中"},
+    {"id": "nlp_history", "text": "全面分析自然语言处理技术的发展历程、关键技术（如Transformer、BERT、GPT等）及未来趋势，不少于600字", "length": "长"},
+    {"id": "travel_plan", "text": "规划一个为期7天的日本东京旅游行程，包括景点推荐和美食指南", "length": "长"},
+]
+
 # 随机延迟范围（秒）- 模拟人类操作间隔
 HUMAN_DELAY_MIN = 0.3
 HUMAN_DELAY_MAX = 1.2
@@ -361,19 +371,62 @@ def get_platform_status(page: Page) -> dict:
     return results
 
 
-def ensure_web_mode_platforms(page: Page) -> list:
+def _uncheck_untargeted_platforms(page, target_platforms):
+    """取消选中不在 target_platforms 列表中的所有已选平台 chip。
+
+    对 hybrid chip 使用 JS 直接操作 class，避免 API→WEB→uncheck 需两次点击的复杂逻辑。
     """
-    确保全部7个WEB平台芯片（DS, KM, CD, DB, QW, GPT, GM）被选中且处于 WEB 模式。
+    for container_id in ["hybridPlatformChips", "apiOnlyPlatformChips", "webOnlyPlatformChips"]:
+        container = page.query_selector(f"#{container_id}")
+        if not container:
+            continue
+        chips = container.query_selector_all(".chip.checked")
+        for chip in chips:
+            key = chip.get_attribute("data-key") or ""
+            if key and key not in target_platforms:
+                # 使用 JS 强制取消选中，绕开 hybrid chip 的 3 态点击循环
+                page.evaluate("""(key) => {
+                    const chip = document.querySelector('.chip[data-key="' + key + '"]');
+                    if (chip && chip.classList.contains('checked')) {
+                        chip.className = 'chip';
+                        chip.setAttribute('data-mode', '');
+                        // 移除 [API]/[WEB] 后缀
+                        const txt = chip.childNodes[1];
+                        if (txt && txt.nodeType === 3) {
+                            txt.textContent = (txt.textContent || '').replace(/\\s*\\[API\\]|\\s*\\[WEB\\]/g, '');
+                        }
+                    }
+                }""", key)
+                log(f"    [{key}] 取消选中（不在目标列表）")
+                time.sleep(random.uniform(0.2, 0.4))
+
+
+def ensure_web_mode_platforms(page: Page, target_platforms: list = None) -> list:
+    """
+    确保WEB平台芯片被选中且处于 WEB 模式。
+
+    Args:
+        target_platforms: 指定要选中的平台列表（如 ["CD","DB"]），None=全部7个
+
     返回最终选中的平台列表。
     """
     log("  配置平台为 WEB 模式...")
     selected = []
 
-    # 全部7个WEB平台必选，按顺序处理
-    process_order = sorted(WEB_MODE_PLATFORMS)
-    log(f"  全选 {len(process_order)} 个 WEB 平台: {process_order}")
+    # 确定要处理的平台列表
+    process_platforms = sorted(target_platforms or WEB_MODE_PLATFORMS)
+    # 交叉检查：target_platforms 必须在 WEB_MODE_PLATFORMS 范围内
+    invalid = [p for p in process_platforms if p not in WEB_MODE_PLATFORMS]
+    if invalid:
+        log(f"  [WARN] 未知平台被过滤: {invalid}")
+        process_platforms = [p for p in process_platforms if p in WEB_MODE_PLATFORMS]
+    log(f"  处理 {len(process_platforms)} 个平台: {process_platforms}")
 
-    for plat in process_order:
+    # 当指定 target_platforms 时（非 None），先取消选中所有不在目标列表中的已选平台
+    if target_platforms is not None:
+        _uncheck_untargeted_platforms(page, process_platforms)
+
+    for plat in process_platforms:
         # 在所有三个容器中查找该平台的 chip
         chip = None
         for container_id in ["hybridPlatformChips", "apiOnlyPlatformChips", "webOnlyPlatformChips"]:
@@ -726,7 +779,7 @@ def _fetch_per_platform_timing(search_id: str) -> dict:
         return {}
 
 
-def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_timeout=PLATFORM_TIMEOUT):
+def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_timeout=PLATFORM_TIMEOUT, platforms=None, skip_aggregation=False):
     """
     通过 Playwright 操作 UI 执行一次完整搜索验证流程（带节点耗时记录）：
 
@@ -748,7 +801,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
 
     # Step 1: 确保平台芯片正确选中（WEB 模式）
     log(f"[Round {round_num}.{prompt_idx}] 配置平台...")
-    ensure_web_mode_platforms(page)
+    ensure_web_mode_platforms(page, target_platforms=platforms)
 
     # Step 2: 模拟人类输入 prompt
     log(f"[Round {round_num}.{prompt_idx}] 输入 prompt: {prompt[:40]}...")
@@ -837,9 +890,13 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
             all_log_text = logs_data
     monitors = parse_monitor_logs(all_log_text)
 
-    # Step 9: 等待聚合
-    log(f"[Round {round_num}.{prompt_idx}] 等待聚合...")
-    agg_result = wait_for_aggregation(page)
+    # Step 9: 等待聚合（聚合功能已稳定，可通过 --skip-aggregation 跳过）
+    if skip_aggregation:
+        agg_result = {"status": "skipped", "content_length": 0, "elapsed": 0}
+        log(f"[Round {round_num}.{prompt_idx}] 跳过聚合分析（--skip-aggregation）")
+    else:
+        log(f"[Round {round_num}.{prompt_idx}] 等待聚合...")
+        agg_result = wait_for_aggregation(page)
     nt.mark('aggregation_done')
 
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_agg_{tag}.png"))
@@ -896,7 +953,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
 
 # ==================== 主测试流程 ====================
 
-def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, fix_mode=False):
+def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, fix_mode=False, platforms=None, skip_aggregation=False, core_prompts=True):
     """
     主测试入口 — 使用 Playwright 打开浏览器操作 UI
 
@@ -906,13 +963,23 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
         headless: 是否无头模式
         keep_browser: 是否保留浏览器（复用模式）
         fix_mode: 功能性修复模式（动态超时短60s/中120s/长180s），否则用固定超时160s
+        platforms: 指定平台列表（如 ["CD","DB"]），None=全部
+        core_prompts: 使用核心6 prompt集（短中长各2个），默认开启
     """
     # 创建截图目录
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
 
-    prompts = TEST_PROMPTS
+    # 确定 prompt 池
     if prompt_ids:
+        # 指定 ID 优先
         prompts = [p for p in TEST_PROMPTS if p["id"] in prompt_ids]
+    elif core_prompts:
+        # 默认核心6 prompt集
+        prompts = list(CORE_PROMPTS)
+        log(f"  使用核心 prompt 集 ({len(prompts)} 个: {[p['id'] for p in prompts]})")
+    else:
+        # 完整 TEST_PROMPTS 集
+        prompts = list(TEST_PROMPTS)
 
     log("=" * 60)
     log(f"UAT 端到端测试 (Playwright UI模式) — {rounds}轮 × prompt池 {len(prompts)} 个")
@@ -968,10 +1035,15 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
 
             round_results = {}
 
-            # 每轮随机打乱 prompt + 随机选择子集（默认3个）
+            # 每轮随机打乱 prompt
             round_prompts = shuffle_prompts(prompts)
-            round_count = min(3, len(round_prompts))
-            round_prompts = round_prompts[:round_count]
+            # 核心 prompt 集：使用全部 6 个；完整 TEST_PROMPTS 集：随机选 3 个
+            if not core_prompts and len(prompts) > 6:
+                round_count = min(3, len(round_prompts))
+                round_prompts = round_prompts[:round_count]
+            else:
+                round_count = len(round_prompts)
+                round_prompts = round_prompts[:round_count]
             log(f"  本轮随机选用 {len(round_prompts)}/{len(prompts)} 个 prompt: {[p['id'] for p in round_prompts]}")
 
             for idx, prompt_case in enumerate(round_prompts, 1):
@@ -992,6 +1064,8 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                         round_num=round_num,
                         prompt_idx=idx,
                         prompt_timeout=prompt_timeout,
+                        platforms=platforms,
+                        skip_aggregation=skip_aggregation,
                     )
                 except Exception as e:
                     log(f"[ERROR] search_by_ui 异常: {e}")
@@ -1096,7 +1170,7 @@ def _build_summary(all_results, prompts, rounds):
     total_agg_attempts = sum(
         1 for round_data in all_results.values()
         for res in round_data.values()
-        if res.get("aggregate", {}).get("status", "") != ""
+        if res.get("aggregate", {}).get("status", "") in ("done", "error", "timeout")
     )
     total_agg_success = sum(
         1 for round_data in all_results.values()
@@ -1145,8 +1219,13 @@ def _output_report(summary, all_results):
     print(f"\n__RESULT_JSON__{json.dumps(summary, ensure_ascii=False)}")
 
     log(f"\n{'='*60}")
+    agg_msg = f"聚合 {summary['aggregate_success']}/{summary['total_aggregates']} 成功"
+    if all(res.get("aggregate", {}).get("status") == "skipped"
+           for round_data in all_results.values()
+           for res in round_data.values()):
+        agg_msg = "聚合: 已跳过 (--skip-aggregation)"
     log(f"测试完成: {summary['successful_tests']}/{summary['total_tests']} 通过 ({summary['success_rate']}%), "
-        f"聚合 {summary['aggregate_success']}/{summary['total_aggregates']} 成功")
+        f"{agg_msg}")
     log(f"截图已保存至: {SCREENSHOT_DIR}")
     log(f"{'='*60}")
 
@@ -1164,12 +1243,18 @@ def main():
                         help="保留浏览器窗口和标签页供后续复用（新打包后需手动关闭 main.py）")
     parser.add_argument("--fix-mode", action="store_true", default=False,
                         help="功能性修复模式（动态超时短60s/中120s/长180s），默认=固定超时160s")
+    parser.add_argument("--platforms", nargs="*",
+                        help="指定测试平台列表（如 CD DB），默认=全部WEB平台")
+    parser.add_argument("--skip-aggregation", action="store_true", default=False,
+                        help="跳过聚合分析等待（聚合功能已稳定，无需重复验证）")
+    parser.add_argument("--no-core-prompts", action="store_true", default=False,
+                        help="禁用核心6 prompt集，使用完整 TEST_PROMPTS 集")
     args = parser.parse_args()
 
     # --headed 优先于 --headless
     headless = not args.headed if args.headed else args.headless
 
-    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser, fix_mode=args.fix_mode)
+    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser, fix_mode=args.fix_mode, platforms=args.platforms, skip_aggregation=args.skip_aggregation, core_prompts=not args.no_core_prompts)
 
 
 if __name__ == "__main__":
