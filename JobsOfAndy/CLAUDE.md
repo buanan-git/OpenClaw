@@ -198,10 +198,10 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 
 #### 平台排除/包含规则
 
-- **CD**: **已恢复** — 流控解除，纳入正式统计数据
-- **GM**: **流控排除** — 平台流控中，不计入统计数据（自 2026-05-04 起）
+- **CD**: **流控排除** — 平台流控中，不计入统计数据，不等待超时（自 2026-05-04 起）
+- **GM**: **流控排除** — 平台流控中，不计入统计数据，不等待超时（自 2026-05-04 起）
 - **QW**: CDP端口问题修复后纳入（持续监控）
-- 规则配置在 `windows_status.json` 的 `user_instructions` 中
+- 规则配置在 `windows_status.json` 的 `user_instructions.excluded_platforms` 中
 
 ---
 

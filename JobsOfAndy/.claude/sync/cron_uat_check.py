@@ -497,20 +497,26 @@ def _do_check_and_run():
     wsl_status = wsl.get("task_status", "")
     code_changes = wsl.get("code_changes", {})
 
-    # 2. 读取Windows状态
+    # 2. 读取Windows状态 + 排除的平台列表
     win = read_json(WINDOWS_STATUS) or {}
     last_processed = win.get("last_processed_wsl_cycle", 0)
     test_instructions = (win.get("shared_data", {}) or {}).get("test_instructions", {})
 
+    # 读取排除的平台（流控等），同时过滤掉空/无效项
+    excluded_platforms_raw = (win.get("user_instructions", {}) or {}).get("excluded_platforms", {})
+    excluded_platforms = {k for k, v in excluded_platforms_raw.items() if v and v.get("reason")}
+
     log(f"WSL: cycle={wsl_cycle}, status={wsl_status}")
     log(f"WIN: last_processed={last_processed}, cycle_count={win.get('cycle_count', 0)}, win_status={win.get('task_status', '')}")
+    if excluded_platforms:
+        log(f"排除平台: {sorted(excluded_platforms)}")
 
     # 3. 检查是否有新任务
     # ⚠️ 防止 re-detection 竞态：WIN 已是 testing 时跳过（第一个 cron 实例仍在执行中）
     win_status = win.get("task_status", "")
     if win_status == "testing" and wsl_cycle == win.get("cycle_count", 0):
+        append_comm_log(f"skip cycle={wsl_cycle}: WIN testinging")
         log(f"WIN 正在 testing 中(cycle={wsl_cycle})，跳过重复检测", "WARNING")
-        append_comm_log(f"WIN 正在 testing(cycle={wsl_cycle})，跳过重复检测")
         return 0
 
     # ⚠️ 失败状态处理：若 WIN 已记录该 cycle 且处于失败状态，
@@ -518,11 +524,11 @@ def _do_check_and_run():
     if (wsl_cycle == win.get("cycle_count", 0)
         and win_status in ("smoke_test_failed", "build_failed", "test_failed")):
         if wsl_status != "code_ready":
+            append_comm_log(f"skip cycle={wsl_cycle}: {win_status}")
             log(f"WIN 已处理过 cycle={wsl_cycle} (status={win_status}) 且 WSL 不是 code_ready，跳过", "WARNING")
-            append_comm_log(f"WIN 已处理 cycle={wsl_cycle}(status={win_status})，等待 cc4dev 重新提交")
             return 0
+        append_comm_log(f"retry cycle={wsl_cycle}: {win_status}→code_ready")
         log(f"WIN 处于 {win_status} 但 WSL 重新提交了 code_ready，允许重试", "WARNING")
-        append_comm_log(f"WIN 处于 {win_status}，WSL 重新提交 code_ready 允许重试")
 
     if wsl_status != "code_ready" or wsl_cycle <= last_processed:
         log("无新任务，保持 idle")
@@ -544,15 +550,14 @@ def _do_check_and_run():
 
         # 更新 windows_status.json 时间戳，附带退避信息
         win["task_status"] = "idle"
-        win["last_update"] = f"轮询检查无新任务(WSL cycle={wsl_cycle} = {last_processed})"
-        win["next_action"] = f"idle (退避:{idle_state['current_interval']}min)"
+        win["last_update"] = f"idle (cycle={wsl_cycle},退避:{idle_state['current_interval']}min)"
+        win["next_action"] = "idle"
         win["idle_backoff"] = {
             "consecutive_idle": idle_state["consecutive_idle"],
             "current_interval_min": idle_state["current_interval"]
         }
         write_json(WINDOWS_STATUS, win)
-        append_comm_log(f"轮询: WSL cycle={wsl_cycle} == WIN last_processed={last_processed}, "
-                        f"无新任务 (退避:{idle_state['current_interval']}min)")
+        append_comm_log(f"idle cycle={wsl_cycle} ≤ {last_processed}")
         return 0
 
     # 有任务 → 重置空闲退避
@@ -569,8 +574,8 @@ def _do_check_and_run():
     log(f"周期类型: {cycle_type} → {'功能性修复模式(Fix Mode)' if is_fix_mode else '正常模式(Normal Mode)'}")
 
     # 5. 有新任务，执行测试（只跑UAT）
-    log(f"检测到新任务: WSL cycle={wsl_cycle} code_ready ({cycle_type}模式)")
-    append_comm_log(f"检测到WSL cycle={wsl_cycle} code_ready({cycle_type})，开始执行UAT测试")
+    log(f"新任务: cycle={wsl_cycle} code_ready ({cycle_type})")
+    append_comm_log(f"开始 UAT cycle={wsl_cycle}({cycle_type})")
 
     # 聚合分析跳过策略：默认跳过（已稳定），cc4dev 可通过 require_agg_test: true 强制验证
     wsl_shared = (wsl.get("shared_data", {}) or {})
@@ -626,11 +631,18 @@ def _do_check_and_run():
     if smoke_test:
         smoke_platforms = smoke_test.get("platforms", [])
         smoke_prompt = smoke_test.get("prompt", "black_hole")
-        log(f"[C] 烟雾测试启动: platforms={smoke_platforms}, prompt={smoke_prompt}")
-        append_comm_log(f"[C] 烟雾测试 platforms={smoke_platforms}, prompt={smoke_prompt}")
+
+        # 过滤排除的平台（流控等）
+        filtered_platforms = [p for p in smoke_platforms if p not in excluded_platforms]
+        if filtered_platforms != smoke_platforms:
+            skipped = set(smoke_platforms) - set(filtered_platforms)
+            log(f"  [排除] 烟雾测试跳过被排除平台: {sorted(skipped)}")
+
+        log(f"[C] 烟雾测试启动: platforms={filtered_platforms}, prompt={smoke_prompt}")
+        append_comm_log(f"[C] 烟雾测试 platforms={filtered_platforms}, prompt={smoke_prompt}")
 
         # ─── [C] 单平台烟雾测试 ───
-        c_args = ["--platforms"] + smoke_platforms + ["--prompt-id", smoke_prompt]
+        c_args = ["--platforms"] + filtered_platforms + ["--prompt-id", smoke_prompt]
         summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=c_args, skip_aggregation=skip_aggregation)
         pipeline_stage = 'C'
 
@@ -642,9 +654,16 @@ def _do_check_and_run():
             log(f"[C] 通过 ({summary.get('successful_tests', 0)}/{summary.get('total_tests', 0)}) → 直接进入 [E] 全量回归")
             append_comm_log(f"[C] 通过，继续 [E]")
 
-            # ─── [E] 全量 UAT 回归（使用核心6 prompt集 × 全平台） ───
+            # ─── [E] 全量 UAT 回归（使用核心6 prompt集 × 排除流控平台） ───
             # E 阶段容忍部分失败（进入正常分析流程）
-            summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, skip_aggregation=skip_aggregation)
+            e_extra = None
+            if excluded_platforms:
+                # 全量时过滤排除平台：WEB_MODE_PLATFORMS 中去掉排除项
+                all_web = ["DS", "KM", "CD", "DB", "QW", "GPT", "GM"]
+                active_platforms = [p for p in all_web if p not in excluded_platforms]
+                e_extra = ["--platforms"] + active_platforms
+                log(f"  [E 排除] 排除平台: {sorted(excluded_platforms)}，实际测试: {active_platforms}")
+            summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=e_extra, skip_aggregation=skip_aggregation)
             pipeline_stage = 'E'
         else:
             log(f"[C] 烟雾测试失败")
@@ -664,13 +683,19 @@ def _do_check_and_run():
                 "timestamp": datetime.now().isoformat()
             }
             write_json(WINDOWS_STATUS, win)
-            append_comm_log(f"[C] 烟雾测试失败(cycle={wsl_cycle})，等待cc4dev修复")
+            append_comm_log(f"[C] failed cycle={wsl_cycle}: 等待cc4dev修复")
             log(f"  → 流水线C阶段失败，不更新 last_processed_wsl_cycle")
             return 1
     else:
-        # 无 smoke_test 信号 → 向后兼容：直接全量 UAT
+        # 无 smoke_test 信号 → 向后兼容：直接全量 UAT（排除流控平台）
+        legacy_extra = None
+        if excluded_platforms:
+            all_web = ["DS", "KM", "CD", "DB", "QW", "GPT", "GM"]
+            active_platforms = [p for p in all_web if p not in excluded_platforms]
+            legacy_extra = ["--platforms"] + active_platforms
+            log(f"  [legacy 排除] 排除平台: {sorted(excluded_platforms)}，实际测试: {active_platforms}")
         log("无 smoke_test 信号，直接执行全量 UAT（向后兼容）")
-        summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, skip_aggregation=skip_aggregation)
+        summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=legacy_extra, skip_aggregation=skip_aggregation)
 
     # 5e. 停止服务
     stop_server(server_proc)
@@ -728,8 +753,8 @@ def _do_check_and_run():
 
         write_json(WINDOWS_STATUS, win)
 
-        result_line = (f"UAT完成 cycle={wsl_cycle}: {passed}/{total}({rate}%), "
-                       f"聚合{agg_ok}/{agg_total}, {len(platforms)}平台, 流水线={pipeline_stage or 'legacy'}")
+        result_line = (f"UAT done cycle={wsl_cycle}: {passed}/{total}({rate}%), "
+                       f"agg{agg_ok}/{agg_total}, {len(platforms)}p, stage={pipeline_stage or 'legacy'}")
         append_comm_log(result_line)
         log(f"=== {result_line} ===")
     else:
@@ -737,22 +762,22 @@ def _do_check_and_run():
         if pipeline_stage == 'C':
             win["task_status"] = "smoke_test_failed"
             win["last_update"] = f"烟雾测试失败(cycle={wsl_cycle}): {summary.get('error', '平台未通过')}"
-            append_comm_log(f"[C] 烟雾测试失败(cycle={wsl_cycle})，等待cc4dev处理")
+            append_comm_log(f"[C] failed cycle={wsl_cycle}")
         else:
             win["task_status"] = "test_failed"
             win["last_update"] = f"UAT失败: {summary.get('error', '未知')}"
-            append_comm_log(f"UAT测试失败(cycle={wsl_cycle}): {summary.get('error', '未知')}")
+            append_comm_log(f"UAT failed cycle={wsl_cycle}: {summary.get('error', '未知')}")
 
         # ⚠️ C 阶段失败不更新 last_processed_wsl_cycle，让下次 cron 重试
         if pipeline_stage == 'C':
-            log(f"  流水线C阶段失败，不更新 last_processed_wsl_cycle")
+            log(f"  C failed, skip last_processed")
         else:
             # E阶段或旧版：保留 last_processed 更新（防止卡死）
             win["last_processed_wsl_cycle"] = wsl_cycle
             win["last_update"] += " (已标记last_processed避免卡死)"
 
         write_json(WINDOWS_STATUS, win)
-        log(f"=== 测试失败(cycle={wsl_cycle}, stage={pipeline_stage or 'legacy'}) ===")
+        log(f"=== test failed(cycle={wsl_cycle}, stage={pipeline_stage or 'legacy'}) ===")
 
     return 0
 

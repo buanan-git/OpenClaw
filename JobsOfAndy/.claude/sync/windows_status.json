@@ -1,12 +1,12 @@
 {
   "instance_id": "windows_claude_cc4qa",
-  "task_status": "smoke_test_failed",
+  "task_status": "test_completed",
   "cycle_count": 23,
-  "last_processed_wsl_cycle": 22,
-  "last_update": "烟雾测试失败(cycle=23): 6/7通过, QW ai_intro失败",
-  "next_action": "等待 cc4dev 分析修复",
+  "last_processed_wsl_cycle": 23,
+  "last_update": "UAT完成: 30/30(100.0%), 聚合已跳过(--skip-aggregation)",
+  "next_action": "等待WSL分析结果",
   "current_task": "等待cc4dev完成Cycle 21修复后提交code_ready",
-  "timestamp": "2026-05-04T17:21:40.575612",
+  "timestamp": "2026-05-04T18:36:24.041289",
   "code_changes": {
     "files_modified": [
       "libs/tokenless/llmchat_final.py"
@@ -40,22 +40,20 @@
       }
     },
     "test_results": {
-      "total": 7,
-      "passed": 5,
-      "success_rate": 71.4,
+      "total": 30,
+      "passed": 30,
+      "success_rate": 100.0,
       "aggregate_success": 0,
       "total_aggregates": 0,
       "platforms": [
-        "CD",
         "GPT",
-        "QW",
         "KM",
-        "MIMO",
-        "GLM",
-        "DS"
+        "DS",
+        "DB",
+        "QW"
       ],
       "test_type": "uat_playwright_test.py",
-      "pipeline_stage": "C",
+      "pipeline_stage": "E",
       "aggregation_skipped": true
     },
     "performance_summary": {
@@ -64,73 +62,67 @@
       "platform_count": null,
       "prompt_count": null,
       "effective_baselines": {
-        "CD": {
-          "avg_ms": 64669,
+        "DB": {
+          "avg_ms": 11285,
           "all_ms": [
-            64669
+            27597,
+            7439,
+            7436,
+            7680,
+            9926,
+            7631
           ],
-          "count": 1
+          "count": 6
+        },
+        "DS": {
+          "avg_ms": 3404,
+          "all_ms": [
+            6547,
+            2799,
+            2752,
+            2725,
+            2749,
+            2853
+          ],
+          "count": 6
         },
         "GPT": {
-          "avg_ms": 28408,
+          "avg_ms": 13464,
           "all_ms": [
-            28408
+            13404,
+            13222,
+            13663,
+            13436,
+            13529,
+            13529
           ],
-          "count": 1
+          "count": 6
+        },
+        "KM": {
+          "avg_ms": 10882,
+          "all_ms": [
+            40926,
+            4685,
+            4783,
+            4675,
+            5030,
+            5190
+          ],
+          "count": 6
         },
         "QW": {
-          "avg_ms": 36645,
+          "avg_ms": 9266,
           "all_ms": [
-            36645
+            9335,
+            8498,
+            9199,
+            10181,
+            9111,
+            9271
           ],
-          "count": 1
+          "count": 6
         }
       }
-    },
-    "last_smoke_test": {
-      "result": "failed",
-      "summary": {
-        "total_tests": 7,
-        "successful_tests": 6,
-        "success_rate": 85.7,
-        "aggregate_success": 0,
-        "total_aggregates": 0,
-        "rounds": 1,
-        "prompts": 1,
-        "platforms": [
-          "DS",
-          "GPT",
-          "CD",
-          "GLM",
-          "MIMO",
-          "QW",
-          "KM"
-        ],
-        "effective_baselines": {
-          "CD": {
-            "avg_ms": 7111,
-            "all_ms": [
-              7111
-            ],
-            "count": 1
-          },
-          "GPT": {
-            "avg_ms": 13761,
-            "all_ms": [
-              13761
-            ],
-            "count": 1
-          },
-          "QW": {
-            "avg_ms": 9731,
-            "all_ms": [
-              9731
-            ],
-            "count": 1
-          }
-        }
-      },
-      "timestamp": "2026-05-04T17:21:40.575612"
     }
   },
   "cycle_type": "normal",
@@ -144,6 +136,12 @@
         "reason": "平台流控",
         "effective_from": "2026-05-04",
         "action": "排除测试，不计入统计数据",
+        "restore_condition": "流控解除后移除"
+      },
+      "CD": {
+        "reason": "平台流控",
+        "effective_from": "2026-05-04",
+        "action": "排除测试，不计入统计数据，不等待超时",
         "restore_condition": "流控解除后移除"
       }
     }
