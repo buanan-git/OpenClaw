@@ -513,12 +513,16 @@ def _do_check_and_run():
         append_comm_log(f"WIN 正在 testing(cycle={wsl_cycle})，跳过重复检测")
         return 0
 
-    # ⚠️ 防止同一 cycle 重复触发：若 WIN 已记录该 cycle 且处于失败状态，跳过
+    # ⚠️ 失败状态处理：若 WIN 已记录该 cycle 且处于失败状态，
+    # 仅在 WSL 不再是 code_ready 时跳过；若 WSL 重新提交了 code_ready，允许重试
     if (wsl_cycle == win.get("cycle_count", 0)
         and win_status in ("smoke_test_failed", "build_failed", "test_failed")):
-        log(f"WIN 已处理过 cycle={wsl_cycle} (status={win_status})，跳过重复触发", "WARNING")
-        append_comm_log(f"WIN 已处理 cycle={wsl_cycle}(status={win_status})，等待 cc4dev 重新提交")
-        return 0
+        if wsl_status != "code_ready":
+            log(f"WIN 已处理过 cycle={wsl_cycle} (status={win_status}) 且 WSL 不是 code_ready，跳过", "WARNING")
+            append_comm_log(f"WIN 已处理 cycle={wsl_cycle}(status={win_status})，等待 cc4dev 重新提交")
+            return 0
+        log(f"WIN 处于 {win_status} 但 WSL 重新提交了 code_ready，允许重试", "WARNING")
+        append_comm_log(f"WIN 处于 {win_status}，WSL 重新提交 code_ready 允许重试")
 
     if wsl_status != "code_ready" or wsl_cycle <= last_processed:
         log("无新任务，保持 idle")
