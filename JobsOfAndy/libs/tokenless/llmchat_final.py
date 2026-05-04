@@ -1353,7 +1353,13 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         new_content_added = current_length - baseline_length
         if current_length != prev_length:
             prev_length = current_length
-            no_change_count = 0
+            # Cycle 28: QW content trickle — 微小 DOM 更新(~30 chars/2-3s)在生成完成后持续重置
+            # no_change_count=0，使 detection_overhead 被延长至 ~8s。只有当新增量 >=100 chars
+            # 时才完全重置稳定计数；微小变化只衰减 1 步，避免 trickle 无限推迟稳定判定。
+            if new_content_added >= MIN_NEW_CONTENT:
+                no_change_count = 0
+            else:
+                no_change_count = max(0, no_change_count - 1)
             # 只有实质增长（>=MIN_NEW_CONTENT）才更新"最近有意义变化"时间戳
             if new_content_added >= MIN_NEW_CONTENT:
                 last_meaningful_change_time = time.time()
@@ -6513,11 +6519,18 @@ async def fill_and_submit(page, handler, input_element, form_data):
 
     # ===== 方案C：提交前检测页面加载/生成状态 =====
     # 如果页面上次对话的响应还在生成中，等待完成后再提交新prompt
+    # Cycle 28: GPT 跳过预等待 — chatgpt.com 的 [class*="generating"] 等指示器
+    # 在流式完成后残留在 DOM 中，stale_count 需 3×2s=6s 才能跳过。
+    # GPT 流式检测 (stable_required=8=2.4s) 已足够可靠，无需额外预等待。
+    _skip_pre_submit = (
+        hasattr(handler, 'platform_name')
+        and handler.platform_name in ('ChatGPT',)
+    )
     MAX_PRE_SUBMIT_WAIT = 30  # 最多等待30秒
     pre_wait_start = time.time()
     prev_indicator_count = -1
     stale_count = 0  # 连续未减少次数，用于检测stale indicators
-    while (time.time() - pre_wait_start) < MAX_PRE_SUBMIT_WAIT:
+    while not _skip_pre_submit and (time.time() - pre_wait_start) < MAX_PRE_SUBMIT_WAIT:
         try:
             # 检测通用加载指示器
             loading_indicators = await page.evaluate("""
