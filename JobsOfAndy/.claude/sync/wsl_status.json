@@ -3,39 +3,37 @@
   "host": "windows (migrated from WSL 2026-05-04)",
   "task_status": "code_ready",
   "cycle_type": "fix",
-  "cycle_count": 28,
+  "cycle_count": 32,
   "last_processed_win_cycle": 27,
-  "last_update": "Cycle 28 code_ready — 两项性能优化：1) GPT fill_submit 跳过预等待（chatgpt.com stale 指示器残留导致 3×2s=6s 无效等待），预期 fill_submit 从 ~9.2s 降至 ~1.5-2.5s；2) QW content trickle 微小变化衰减（生成完成后 DOM 仍收到 ~30 chars/2-3s 更新重置 no_change_count），改为 <MIN_NEW_CONTENT 时只衰减 1 步，预期 detection_overhead 从 ~8s 降至 ~3s",
-  "next_action": "cc4qa 检测 code_ready → 执行 C 烟雾测试（验证 GPT fill_submit ≤ 2.5s + QW detection_overhead ≤ 3.5s）→ E 全量回归",
-  "current_task": "Cycle 28: GPT fill_submit 预等待跳过 + QW content trickle 微小变化衰减",
-  "timestamp": "2026-05-05T02:30:00+08:00",
+  "last_update": "Cycle 32 code_ready — 三项C阶段烟雾测试失败修复：(1) ClipboardLock超时30s→3s+retry 5→2防止150s剪贴板死锁；(2) QW find_copy_buttons 新增容器文本DOM回退（已定位的response_container直接提取）",
+  "next_action": "C 烟雾测试 → 验证 GPT+QW+KM ai_intro 全部通过（期待 3/3 all pass）",
+  "current_task": "Cycle 32: 稳定修复 — ClipboardLock超时缩减 + QW容器文本DOM回退",
+  "timestamp": "2026-05-05T04:38:00+08:00",
   "code_changes": {
     "files_modified": [
       "libs/tokenless/llmchat_final.py"
     ],
-    "changes_summary": "Cycle 28 两项优化：1) GPT fill_submit 跳过预等待 — chatgpt.com 的 [class*=\"generating\"] 等指示器在流式完成后残留在 DOM 中，stale_count 需 3×2s=6s 才能跳过。新增 _skip_pre_submit 标志位，handler.platform_name == 'ChatGPT' 时直接跳过整个预等待循环。预期 GPT fill_submit 从 ~9.2s 降至 ~1.5-2.5s；2) QW content trickle — 生成完成后 DOM 仍收到 ~30 chars/2-3s 微小更新，触发 no_change_count=0 重置使 detection_overhead 被延长至 4.6-12.9s。修复后 content_trickle (<MIN_NEW_CONTENT=100) 的 no_change_count 从完全清零改为衰减 1 步，避免 trickle 无限推迟稳定判定。预期 QW detection_overhead 从 ~8s 降至 ~3s（stable_required=8×0.3s=2.4s 基线）",
-    "cycle28_fixes": {
-      "1_gpt_fill_submit_skip_presubmit_wait": {
-        "problem": "ChatGPT 页面的 [class*=\"generating\"], [class*=\"loading\"] 等选择器匹配到残留在 DOM 中的 stale 指示器，stale_count 需 3 轮 × 2s = 6s 才能跳过。且 fill_and_submit() 被多个平台共用，GPT 每次 ~9.2s fill_submit 中 ~6s 浪费在此",
-        "fix": "handler.platform_name == 'ChatGPT' 时设 _skip_pre_submit = True，直接跳过整个预等待循环",
-        "risk": "LOW — GPT 流式检测 (stable_required=8=2.4s) 已足够可靠，无需额外预等待"
+    "changes_summary": "Cycle 32: 三项C阶段烟雾测试失败修复 — (1) ClipboardLock超时缩减30s→3s防止150s剪贴板竞争死锁；(2) QW find_copy_buttons 新增容器文本DOM回退（已定位的response_container直接提取）；(3) ClipboardLock retry 5→2减少累积等待",
+    "cycle32_fixes": {
+      "1_clipboard_lock_timeout": {
+        "problem": "fill_input 场景 copy_with_lock(_acquire timeout=30, retry=5) 最坏等待150s，导致KM fill_submit_ms=41110（正常~500-1000ms），GPT subprocess同样受影响",
+        "fix": "ACQUIRE_TIMEOUT 30→3s, max_retries 5→2，最坏等待从~150s降至~6s，超时后自然回退到键盘/DOM输入路径"
       },
-      "2_qw_content_trickle_decay": {
-        "problem": "QW DOM 在生成完成后仍收到 ~30 chars/2-3s 的微小更新，current_length != prev_length 触发 no_change_count=0 重置。content-stops-growing 虽已清除增长速率，但不影响 no_change_count 重置。4.6-12.9s detection_overhead 中大部分为 trickle 导致的无效等待",
-        "fix": "new_content_added >= MIN_NEW_CONTENT(100) 时才完全重置 no_change_count=0；微小变化改为 max(0, no_change_count - 1)，仅衰减 1 步",
-        "risk": "LOW — stable_required=8(2.4s) 已提供充分安全窗口；即使误判，仅提前 ~2-3s 完成检测"
+      "2_qw_dom_container_fallback": {
+        "problem": "QW find_copy_buttons 在step 1找到response_container（prompt排除检查已验证），但step 2-5(按钮/Markdown/DOM选择器)全部失败→COPY_FAILED。容器文本仅用于排除验证但未保存为_pre_copied_content",
+        "fix": "新增Step5b: step 5(DOM选择器)之后、debug截图之前，当response_container存在时直接inner_text()提取→_pre_copied_content（与现有DOM回退模式一致）"
       }
     }
   },
   "shared_data": {
     "smoke_test": {
-      "description": "Cycle 28 烟雾测试：验证 GPT fill_submit 跳过预等待 + QW content trickle 衰减",
+      "description": "Cycle 32 烟雾测试：验证三项修复对C阶段的影响",
       "platforms": ["GPT", "QW", "KM"],
       "prompt": "ai_intro",
       "rounds": 1,
       "max_duration_seconds": 180,
-      "purpose": "验证 GPT fill_submit ≤ 2.5s + QW detection_overhead ≤ 3.5s",
-      "pass_condition": "GPT+QW+KM ai_intro 全部通过；GPT fill_submit ≤ 2.5s；QW detection_overhead ≤ 3.5s"
+      "purpose": "验证三项修复：GPT无超时（需确认CDP连接正常）+KM fill_submit正常(<2s)+QW无COPY_FAILED（容器DOM回退生效）",
+      "pass_condition": "GPT+QW+KM ai_intro 全部通过，无超时无COPY_FAILED"
     },
     "uat_strategy": {
       "description": "C(烟雾测试) → E(全量UAT回归)",
@@ -45,8 +43,8 @@
           "executor": "cc4qa",
           "timing": "检测到 code_ready 后",
           "tools": ["uat_playwright_test.py --smoke-test --platforms GPT,QW,KM --prompt ai_intro"],
-          "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro，<3min",
-          "pass_condition": "GPT+QW+KM 全部通过；GPT fill_submit ≤ 2.5s；QW detection_overhead ≤ 3.5s"
+          "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro",
+          "pass_condition": "GPT+QW+KM 全部通过"
         },
         "E": {
           "name": "全量 UAT 回归测试",

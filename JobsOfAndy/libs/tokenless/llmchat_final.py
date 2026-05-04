@@ -1772,6 +1772,14 @@ class ClipboardLock:
                 if cls._lock_file:
                     cls._lock_file.close()
                     cls._lock_file = None
+                # Cycle 29: stale 锁检测 — 如果锁文件存在且 >5 分钟，进程可能已崩溃
+                try:
+                    if lock_path.exists() and time.time() - lock_path.stat().st_mtime > 300:
+                        iprint(f"[剪贴板锁] 锁文件 {lock_path} 已存在 >5min，判定为 stale，自动删除")
+                        lock_path.unlink(missing_ok=True)
+                        continue  # 不 sleep，立即重试
+                except Exception:
+                    pass
                 time.sleep(0.1)
                 continue
 
@@ -1809,10 +1817,16 @@ class ClipboardLock:
 
     @classmethod
     def copy_with_lock(cls, text, timeout=30):
-        """线程安全的剪贴板复制操作（含重试，缓解Windows跨进程OpenClipboard竞争）"""
-        max_retries = 5
+        """线程安全的剪贴板复制操作（含重试，缓解Windows跨进程OpenClipboard竞争）
+
+        Cycle 32: 减少 _acquire 超时从30s→3s，max_retries从5→2。
+        fill_input 场景下剪贴板竞争导致最坏等待150s，实际键盘回退更快。
+        复制操作最多等 ~6s 即回退到键盘/dom方式。
+        """
+        max_retries = 2
+        ACQUIRE_TIMEOUT = 3  # Cycle 32: 从30减至3秒
         for attempt in range(1, max_retries + 1):
-            if cls._acquire(timeout):
+            if cls._acquire(ACQUIRE_TIMEOUT):
                 try:
                     pyperclip.copy(text)
                     return True
@@ -5759,10 +5773,22 @@ class QianwenHandler(BaseHandler):
         self._current_prompt = text
 
         try:
-            # 使用剪贴板锁防止并发进程冲突
-            if not ClipboardLock.copy_with_lock(text):
+            # Use clipboard to paste (needed for QW attachment detection)
+            clipboard_ok = ClipboardLock.copy_with_lock(text)
+            if not clipboard_ok:
                 iprint(f"  [千问] 剪贴板锁获取失败，尝试直接复制")
-                pyperclip.copy(text)
+                try:
+                    pyperclip.copy(text)
+                except Exception as cb_err:
+                    # Cycle 30: 多平台并发时 OpenClipboard 竞争导致全部失败
+                    # Cycle 31: 跳过 BaseHandler.fill_input（\\n 触发单行提交），使用专用键盘输入
+                    iprint(f"  [千问] 直接复制也失败 ({cb_err})，回退到键盘直接输入...")
+                    fallback_ok = await self._qw_keyboard_fill(input_element, text)
+                    if fallback_ok:
+                        iprint(f"  [千问] 键盘回退输入成功")
+                        return True
+                    iprint(f"  [千问] 键盘回退也失败")
+                    return False
             await input_element.click()
             await asyncio.sleep(0.3)
             # 全选清空后粘贴
@@ -5787,7 +5813,14 @@ class QianwenHandler(BaseHandler):
             # 核心检测逻辑：检查输入框内容是否以原始文本开头
             if not current_stripped:
                 # 输入框为空 → 粘贴失败
-                iprint(f"  [千问] 粘贴后输入框为空，粘贴失败")
+                # Cycle 30: 多平台并发时 OpenClipboard 竞争导致 pyperclip.copy() 全部失败
+                # Cycle 31: 跳过 BaseHandler.fill_input（\n 触发单行提交），使用专用键盘输入
+                iprint(f"  [千问] 粘贴后输入框为空，剪贴板可能被其他进程占用，回退到键盘直接输入...")
+                fallback_ok = await self._qw_keyboard_fill(input_element, text)
+                if fallback_ok:
+                    iprint(f"  [千问] 键盘回退输入成功")
+                    return True
+                iprint(f"  [千问] 键盘回退也失败")
                 return False
 
             # 检查内容是否匹配（输入框内容以原始文本开头）
@@ -5874,6 +5907,51 @@ class QianwenHandler(BaseHandler):
         except Exception as e:
             dprint(f"    填写失败: {e}")
             return False
+
+    async def _qw_keyboard_fill(self, input_element, text, label="千问"):
+        """千问专用键盘输入回退 — 替换 newlines 避免单行 contenteditable 触发提交
+
+        QW 输入框是单行 contenteditable div，.type(text) 中的 \\n 会触发 Enter
+        导致提交不完整内容。先 sanitize（\\n→空格），再用 keyboard.type 逐字符
+        触发 React 合成事件。JS 直接注入作为第二回退（附件转换场景已验证有效）。
+        """
+        sanitized = text.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')
+        iprint(f"  [{label}] 键盘输入回退 ({len(sanitized)} 字符, newlines→空格)")
+
+        # 方法1: click + clear + keyboard.type (逐字符触发 React 合成事件)
+        try:
+            await input_element.click()
+            await asyncio.sleep(0.2)
+            await input_element.evaluate('el => { el.focus(); el.textContent = ""; }')
+            await asyncio.sleep(0.1)
+            await input_element.type(sanitized, delay=0)
+            await asyncio.sleep(0.3)
+            actual = await self.get_input_value(input_element)
+            if actual and len(actual.strip()) > 0:
+                iprint(f"  [{label}] 键盘输入成功, 长度: {len(actual.strip())}")
+                return True
+            iprint(f"  [{label}] 键盘输入后内容为空, 尝试 JS 注入")
+        except Exception as e:
+            iprint(f"  [{label}] 键盘输入异常: {e}")
+
+        # 方法2: JS 直接注入 textContent + dispatchEvent
+        # 已验证在千问 contenteditable 上有效（附件转换回退场景 line 5854-5894）
+        try:
+            await input_element.evaluate(
+                '(el, t) => { el.focus(); el.textContent = t; '
+                'el.dispatchEvent(new Event("input", {bubbles: true})); }',
+                sanitized
+            )
+            await asyncio.sleep(0.3)
+            actual = await self.get_input_value(input_element)
+            if actual and len(actual.strip()) > 0:
+                iprint(f"  [{label}] JS 注入成功, 长度: {len(actual.strip())}")
+                return True
+            iprint(f"  [{label}] JS 注入后内容仍为空")
+        except Exception as e:
+            iprint(f"  [{label}] JS 注入异常: {e}")
+
+        return False
 
     async def find_copy_buttons(self, input_element=None, min_y: float = None):
         """千问专用复制按钮查找 — 优先通过下拉菜单"复制为Markdown"
@@ -6174,6 +6252,23 @@ class QianwenHandler(BaseHandler):
                             return None
             except Exception:
                 continue
+
+        # ===== 5b. Cycle 32: 如果已找到响应容器，直接从容器提取文本 =====
+        # 当 response_container 已定位成功但所有复制按钮/Markdown/DOM选择器都失败时，
+        # 直接使用 step 1 中找到的容器文本作为最终回退
+        if response_container:
+            try:
+                text = await response_container.inner_text()
+                if text and len(text.strip()) > 20:
+                    self._pre_copied_content = text
+                    iprint(f"  [DOM回退-容器] ✅ 从已定位的响应容器提取: {len(text)} 字符")
+                    iprint(f"  [性能] 复制按钮查找(容器回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                    try:
+                        return await self.page.locator('body').first
+                    except:
+                        return None
+            except Exception as e:
+                iprint(f"  [DOM回退-容器] 提取失败: {e}")
 
         iprint(f"  [DOM回退] 所有选择器均未提取到有效内容")
         await self._save_debug_screenshot("copy_button_failed")
@@ -6593,8 +6688,10 @@ async def fill_and_submit(page, handler, input_element, form_data):
                 iprint("  [OK] 重新找到输入框")
 
         # 尝试滚动到输入框，失败则使用 JavaScript 强制滚动
+        # Cycle 29: GPT 输入框始终在底部可见，缩短滚动超时 5000→1500ms
+        _scroll_timeout = 1500 if _skip_pre_submit else 5000
         try:
-            await input_element.scroll_into_view_if_needed(timeout=5000)
+            await input_element.scroll_into_view_if_needed(timeout=_scroll_timeout)
         except Exception as scroll_err:
             iprint(f"  [滚动] scroll_into_view_if_needed 失败，尝试 JS 滚动...")
             try:
@@ -6746,7 +6843,12 @@ async def click_copy_button_and_get_content(page, copy_button, exclude_content: 
 
     v2.0 增强: 外层重试循环 — 首次拷贝失败时自动重试最多3次，
     缓解 Windows 跨进程剪贴板竞争（多个测试实例重叠执行时的 OpenClipboard 竞争）。
+
+    Cycle 29: 增加 _CLIPBOARD_LOCKED 标记传播。如果 _click_copy_attempt 返回该标记，
+    表示剪贴板被系统锁定且 DOM 回退也失败，跳过剩余重试直接返回标记给调用方。
     """
+    # Cycle 29: 标记剪贴板是否永久锁定（跳过后续所有 clipboard 操作）
+    _CLIPBOARD_LOCKED = "_CLIPBOARD_PERMANENTLY_LOCKED"
     max_retries = 3
     last_error = None
     for attempt in range(1, max_retries + 1):
@@ -6755,6 +6857,9 @@ async def click_copy_button_and_get_content(page, copy_button, exclude_content: 
             await asyncio.sleep(0.5)
 
         result = await _click_copy_attempt(page, copy_button, exclude_content)
+        if result == _CLIPBOARD_LOCKED:
+            iprint("  [剪贴板] 剪贴板被系统锁定且 DOM 回退也失败，跳过剩余重试")
+            return _CLIPBOARD_LOCKED  # 向上传播标记，让调用方也跳过重试
         if result is not None:
             # 成功获取内容，立即返回
             if attempt > 1:
@@ -6841,7 +6946,8 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
             except Exception as clip_err:
                 iprint(f"  [警告] 清空剪贴板失败(尝试{attempt+1}/3): {clip_err}")
                 if attempt < 2:
-                    await asyncio.sleep(0.15 * (attempt + 1))
+                    # Cycle 29: 指数退避 0.5s → 1s → 2s
+                    await asyncio.sleep(0.5 * (2 ** attempt))
         if not clipboard_cleared:
             iprint("  [警告] 剪贴板清空最终失败，继续尝试...")
 
@@ -6899,6 +7005,7 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
         # 轮询等待浏览器异步写剪贴板（每200ms检查一次，有内容立即释放锁）
         # 原 sleep(2) 固定持锁2s，6平台排队总等待~12s；轮询后通常200~600ms即可释放
         clipboard_content = None
+        clipboard_poll_failures = 0
         for _ in range(15):  # 最多等3s（15 × 200ms）
             await asyncio.sleep(0.2)
             try:
@@ -6907,12 +7014,18 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
                     clipboard_content = content
                     break
             except Exception as paste_err:
+                clipboard_poll_failures += 1
                 # Windows 剪贴板竞争：浏览器/其他进程正在持有剪贴板
                 iprint(f"  [警告] 读取剪贴板失败(轮询中): {paste_err}")
                 # 短暂退让后继续轮询
                 await asyncio.sleep(0.1)
+        # Cycle 29: 如果清空也失败且轮询全部失败，剪贴板被系统锁定
+        if not clipboard_cleared and clipboard_poll_failures >= 10:
+            iprint("  [剪贴板锁] 剪贴板被系统锁定（清空+读取均失败），跳过兜底等待，直接DOM回退")
+            # 不返回标记 — 让后续逻辑进入 DOM 回退分支
+            clipboard_content = None
         # 兜底：3s仍为空则再等1s（豆包等慢平台），同样保护 paste()
-        if not clipboard_content:
+        elif not clipboard_content:
             await asyncio.sleep(1)
             try:
                 clipboard_content = pyperclip.paste() or None
@@ -7546,11 +7659,22 @@ async def main():
             input_element = await handler.find_input_box()
             iprint(f"[性能] 输入框定位耗时: {(time.time() - stage_start)*1000:.0f}ms")
             if not input_element:
-                iprint("[错误] 没有找到输入框")
-                elapsed = time.time() - total_start
-                print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"input_not_found\"}}", flush=True)
-                await browser_manager.close(keep_browser=True)
-                return
+                # Cycle 29: Kimi 输入框未找到 → 重载页面重试
+                if isinstance(handler, KimiHandler):
+                    iprint("[Kimi] 输入框未找到，重载页面重试...")
+                    try:
+                        await page.goto(target_url, wait_until='domcontentloaded', timeout=30000)
+                        await asyncio.sleep(3)
+                        input_element = await handler.find_input_box()
+                        if input_element:
+                            iprint("[Kimi] 重载后找到输入框")
+                        else:
+                            iprint("[错误] 重载后仍未找到输入框")
+                    except Exception as e:
+                        iprint(f"[Kimi] 重载失败: {e}")
+
+                if not input_element:
+                    iprint("[错误] 没有找到输入框")
             
             # 聚焦输入框
             await handler.focus_input_box(input_element)
@@ -7760,14 +7884,18 @@ async def main():
                     handler._pre_copied_content = None
                     content_source = "复制按钮(Markdown)"
                     content_retrieval_time = time.time() - content_retrieval_start
-                    sys.stderr.write(f"\n[复制操作] OK 通过预复制获取Markdown内容: {len(clipboard_content)} 字符\n")
-                    sys.stderr.write(f"[耗时] 预复制方式耗时: {content_retrieval_time*1000:.0f}ms\n")
+                    sys.stderr.write(f"\n[复制操作] OK 通过预复制获取Markdown内容")
                     sys.stderr.flush()
                     break  # 成功，跳出重试循环
                 elif copy_button:
                     # 获取要排除的内容（防止并发剪贴板冲突）
                     exclude_content = getattr(handler, '_current_prompt', None)
                     clipboard_content = await click_copy_button_and_get_content(page, copy_button, exclude_content=exclude_content)
+                    # Cycle 29: 剪贴板锁定标记检测 — 跳过剩余重试
+                    if clipboard_content == "_CLIPBOARD_PERMANENTLY_LOCKED":
+                        sys.stderr.write("[复制操作] 剪贴板被系统锁定，跳过剩余重试\n")
+                        clipboard_content = None
+                        break
                     if clipboard_content:
                         content_source = "复制按钮"
                         content_retrieval_time = time.time() - content_retrieval_start
@@ -7865,7 +7993,22 @@ async def main():
         iprint(f"[性能] 输入框定位耗时: {(time.time() - stage_start)*1000:.0f}ms")
         
         if not input_element:
-            iprint("[错误] 没有找到输入框，退出")
+            # Cycle 29: Kimi 输入框未找到 → 重载页面重试
+            if isinstance(handler, KimiHandler):
+                iprint("[Kimi] 输入框未找到，重载页面重试...")
+                try:
+                    await page.goto(target_url, wait_until='domcontentloaded', timeout=30000)
+                    await asyncio.sleep(3)
+                    input_element = await handler.find_input_box()
+                    if input_element:
+                        iprint("[Kimi] 重载后找到输入框")
+                    else:
+                        iprint("[错误] 重载后仍未找到输入框")
+                except Exception as e:
+                    iprint(f"[Kimi] 重载失败: {e}")
+
+            if not input_element:
+                iprint("[错误] 没有找到输入框，退出")
             elapsed = time.time() - total_start
             print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"input_not_found\"}}", flush=True)
             await browser_manager.close(keep_browser=True)
@@ -8142,6 +8285,11 @@ async def main():
                     # 获取要排除的内容（防止并发剪贴板冲突）
                     exclude_content = getattr(handler, '_current_prompt', None)
                     clipboard_content = await click_copy_button_and_get_content(page, copy_button, exclude_content=exclude_content)
+                    # Cycle 29: 剪贴板锁定标记检测 — 跳过剩余重试
+                    if clipboard_content == "_CLIPBOARD_PERMANENTLY_LOCKED":
+                        sys.stderr.write("[复制操作] 剪贴板被系统锁定，跳过剩余重试\n")
+                        clipboard_content = None
+                        break
                     if clipboard_content:
                         content_source = "复制按钮"
                         content_retrieval_time = time.time() - content_retrieval_start
