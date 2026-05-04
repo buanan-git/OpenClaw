@@ -1268,11 +1268,11 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     no_change_count = 0
     # Cycle 18+: 平台级 stable_required 差异化
     # CD:14（已验证 <14 导致 response_not_stable），GM:14（shadow DOM 脆弱）
-    # DS/KM/GPT/DB:8（流式稳定），QW:10（中等，配合增长追踪）
+    # DS/KM/GPT/DB:8（流式稳定），QW:8（answerItem[-1]修复后基线干净）
     _domain_stable = {
         'claude.ai': 14,
         'gemini.google.com': 14,
-        'tongyi.aliyun.com': 10,
+        'tongyi.aliyun.com': 8,
         'doubao.com': 8,
         'kimi.com': 8,
         'chatgpt.com': 8,
@@ -1308,7 +1308,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _MIN_GROWTH_RATE_FOR_EXTEND = 3.0  # 字符/秒，低于此速率认为接近完成
     # Cycle 20: QW 跳过计数封顶，防止长 prompt 下无限跳过导致 detection_overhead 过高
     _qw_skip_count = 0 if _is_qw else None
-    _QW_MAX_SKIP = 15  # 最多连续跳过15次(~4.5s), 之后强制走正常稳定检测
+    _QW_MAX_SKIP = 8  # 最多连续跳过8次, 配合 content-stops-growing 检测可快速退出
 
     while True:
         await asyncio.sleep(check_interval)
@@ -1468,6 +1468,11 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                     NOISE_STABLE_SECS = min(NOISE_STABLE_SECS + 10, _MAX_DYNAMIC_NOISE_SECS)
                     continue
             # ===== cycle=18: QW 动态稳定（同 DB 逻辑）=====
+            # Cycle 25+: QW 短 prompt 优化 — 内容已写入 DOM 且停止增长时，
+            # 残留增长速率来自刚完成的快速生成，不再有效。立即清除避免 ~5.8s 无效跳过。
+            if _is_qw and new_content_added >= MIN_NEW_CONTENT:
+                _qw_growth_rates.clear()
+                _qw_skip_count = 0
             # Cycle 20: 增加 skip 封顶, 防止长 prompt 无限跳过导致 detection_overhead~15s
             if _is_qw and _qw_growth_rates:
                 _qw_growth_rates[:] = [r * 0.9 for r in _qw_growth_rates]
