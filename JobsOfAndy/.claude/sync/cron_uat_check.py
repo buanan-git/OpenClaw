@@ -10,12 +10,19 @@ cron_uat_check.py - 定时任务UAT巡检脚本
   2. 读取 windows_status.json -> 检查 test_instructions 中的排除项
   3. 有任务 -> 打包(如需要) + 只运行 uat_playwright_test.py + 写结果
   4. 无任务 -> 更新 windows_status.json 为 idle + 写入 communication.log
+  5. 每次运行（含 idle）自动清理残留测试进程；Chrome 浏览器窗口在单次迭代内复用，
+     仅当需要重新打包(build)时才清理 Chrome（新程序需要全新浏览器环境）
 
 用法:
-  python cron_uat_check.py
+  python cron_uat_check.py               # 正常巡检
+  python cron_uat_check.py --cleanup     # 仅清理僵尸进程，不执行巡检
 
 被 cron 任务调用方式:
   python D:/OpenClaw/JobsOfAndy/.claude/sync/cron_uat_check.py
+
+注意:
+  - 不会创建 detached 孤儿进程。在 Claude Code REPL 中运行时随会话退出而终止。
+  - 定时任务触发走系统调度，直接在子 shell 中执行，无需 detach。
 """
 import os
 import sys
@@ -97,7 +104,8 @@ def acquire_pid_lock():
         # 检查进程是否存活
         cr = subprocess.run(
             ["tasklist", "/FI", f"PID eq {old_pid}", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=5,
+            creationflags=subprocess.CREATE_NO_WINDOW
         )
         if str(old_pid) in cr.stdout:
             log(f"检测到已有 cron 实例运行中 (PID={old_pid})，跳过本次执行", "WARNING")
@@ -159,14 +167,16 @@ def kill_port(port=8082):
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "tcp"],
-            capture_output=True, text=True, timeout=10
+            capture_output=True, text=True, timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW
         )
         for line in result.stdout.splitlines():
             if f":{port}" in line and "LISTENING" in line:
                 parts = line.strip().split()
                 if parts and parts[-1].isdigit():
                     subprocess.run(["taskkill", "/F", "/PID", parts[-1]],
-                                   capture_output=True, text=True, check=False)
+                                   capture_output=True, text=True, check=False,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
                     time.sleep(1)
     except Exception:
         pass
@@ -186,7 +196,8 @@ def cleanup_chrome():
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "tcp"],
-            capture_output=True, text=True, timeout=10
+            capture_output=True, text=True, timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW
         )
         killed = set()
         for line in result.stdout.splitlines():
@@ -197,11 +208,13 @@ def cleanup_chrome():
                     if pid.isdigit() and pid not in killed:
                         cr = subprocess.run(
                             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                            capture_output=True, text=True, timeout=5
+                            capture_output=True, text=True, timeout=5,
+                            creationflags=subprocess.CREATE_NO_WINDOW
                         )
                         if "chrome" in cr.stdout.lower():
                             subprocess.run(["taskkill", "/F", "/PID", pid],
-                                           capture_output=True, text=True, check=False)
+                                           capture_output=True, text=True, check=False,
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
                             log(f"清理僵尸Chrome PID={pid} (CDP端口{port})")
                             killed.add(pid)
     except Exception as e:
@@ -218,7 +231,8 @@ def cleanup_stale_test_processes():
     try:
         result = subprocess.run(
             ["wmic", "process", "where", "name='python.exe'", "get", "processid,commandline", "/format:csv"],
-            capture_output=True, text=True, timeout=10
+            capture_output=True, text=True, timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW
         )
         for line in result.stdout.splitlines():
             if "uat_playwright_test" in line and "cron_uat_check" not in line:
@@ -228,7 +242,8 @@ def cleanup_stale_test_processes():
                         pid = int(part.strip())
                         if pid != os.getpid():
                             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                                           capture_output=True, text=True, check=False)
+                                           capture_output=True, text=True, check=False,
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
                             log(f"杀残留 uat_playwright_test PID={pid}")
                             cleaned += 1
                         break
@@ -239,7 +254,8 @@ def cleanup_stale_test_processes():
     try:
         result = subprocess.run(
             ["netstat", "-ano", "-p", "tcp"],
-            capture_output=True, text=True, timeout=10
+            capture_output=True, text=True, timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW
         )
         for line in result.stdout.splitlines():
             if "LISTENING" not in line:
@@ -260,17 +276,22 @@ def cleanup_stale_test_processes():
             # 查进程是否为 llmchat_final.py
             try:
                 cr = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=5,
+                                    creationflags=subprocess.CREATE_NO_WINDOW)
                 if "python" not in cr.stdout.lower():
                     continue
                 # 通过 wmic 查 commandline
                 cr2 = subprocess.run(
                     ["wmic", "process", "where", f"processid={pid}", "get", "commandline", "/format:csv"],
-                    capture_output=True, text=True, timeout=5
+                    capture_output=True, text=True, timeout=5,
+                    creationflags=subprocess.CREATE_NO_WINDOW
                 )
                 if "llmchat_final" in cr2.stdout:
                     subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                                   capture_output=True, text=True, check=False)
+                                   capture_output=True, text=True, check=False,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                    log(f"杀残留 llmchat_final PID={pid} (CDP端口)")
+                    cleaned += 1
                     log(f"杀残留 llmchat_final PID={pid} (CDP端口)")
                     cleaned += 1
             except Exception:
@@ -292,6 +313,7 @@ def start_server():
     proc = subprocess.Popen(
         [sys.executable, str(PROJECT_DIR / "main.py"), "--no-browser"],
         cwd=str(PROJECT_DIR),
+        creationflags=subprocess.CREATE_NO_WINDOW,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE
     )
@@ -337,6 +359,7 @@ def run_build():
         result = subprocess.run(
             [sys.executable, str(build_script), "--skip-mac-export", "--skip-deps"],
             cwd=str(PROJECT_DIR),
+            creationflags=subprocess.CREATE_NO_WINDOW,
             capture_output=True, text=False, timeout=BUILD_TIMEOUT
         )
         if result.returncode != 0:
@@ -398,16 +421,27 @@ def save_build_hashes():
     BUILD_HASH_FILE.write_text(json.dumps(hashes, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
-def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=True):
+def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=True, clear_report=False):
     """执行 UAT 测试，返回 (summary_dict, success_bool)
 
     Args:
         extra_args: 额外的 CLI 参数列表（如 ["--platforms", "CD", "DB", "--prompt-id", "black_hole"]）
         skip_aggregation: 是否跳过聚合分析（聚合功能已稳定，默认跳过以节省时间）
+        clear_report: 测试前删除旧的 uat_web_mode_report.json，防止回退到陈旧数据
     """
     test_script = PROJECT_DIR / "test" / "uat_playwright_test.py"
     if not test_script.exists():
         return {"error": "测试脚本不存在"}, False
+
+    # 清除旧报告（防止被回退逻辑误用，E 阶段专用）
+    if clear_report:
+        report_path = PROJECT_DIR / "uat_web_mode_report.json"
+        if report_path.exists():
+            try:
+                report_path.unlink()
+                log("  已清除旧 uat_web_mode_report.json（防止 E 阶段回退）")
+            except Exception as e:
+                log(f"  清除旧报告失败: {e}", "WARNING")
 
     log("执行 uat_playwright_test.py...")
     cmd = [sys.executable, str(test_script), "--rounds", str(RUNS_PER_CYCLE), "--headed"]
@@ -423,6 +457,7 @@ def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=
         result = subprocess.run(
             cmd,
             cwd=str(PROJECT_DIR),
+            creationflags=subprocess.CREATE_NO_WINDOW,
             capture_output=True, text=False, timeout=TEST_TIMEOUT
         )
 
@@ -465,28 +500,6 @@ def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=
         return {"error": str(e)}, False
 
 
-# ==================== 进程树隔离 ====================
-
-def ensure_detached():
-    """以 DETACHED_PROCESS 重新启动，脱离父进程的 job object。
-
-    父进程（Claude REPL shell）的进程树清理不会影响到本脚本。
-    只在首次启动时执行一次（--detached 标记防止递归）。
-    """
-    if "--detached" in sys.argv:
-        return
-    script = __file__
-    if getattr(sys, 'frozen', False):
-        script = sys.executable
-    subprocess.Popen(
-        [sys.executable, script, "--detached"] + [a for a in sys.argv[1:] if a != "--detached"],
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL
-    )
-    sys.exit(0)
-
-
 # ==================== 看门狗辅助函数 ====================
 
 def _is_testing_timed_out(win_status_data, max_minutes=30):
@@ -508,8 +521,8 @@ def check_and_run():
     """主入口：检查WSL状态 → 执行UAT测试 → 写结果"""
     log("=== cron_uat_check 启动 ===")
 
-    # ⚡ P0: 进程树隔离 — 脱离父进程 job object，防止被连带杀死
-    ensure_detached()
+    # ⚡ P0: 每次运行先清理残留测试进程（不清理 Chrome，单次迭代内复用）
+    cleanup_stale_test_processes()
 
     # ========== P0: PID锁（防止cron实例重叠） ==========
     if not acquire_pid_lock():
@@ -523,9 +536,6 @@ def check_and_run():
 
 def _do_check_and_run():
     """实际逻辑体（在PID锁保护下执行）"""
-
-    # 0. 清理上一个会话可能遗留的孤儿进程
-    cleanup_stale_test_processes()
 
     # 1. 读取WSL状态
     wsl = read_json(WSL_STATUS)
@@ -650,6 +660,8 @@ def _do_check_and_run():
     # ========== P4: 增量打包 ==========
     if needs_build():
         log("源码有变化，需要重新打包")
+        # ⚡ 新build前清理Chrome — 新程序启动需要全新浏览器环境
+        cleanup_chrome()
         if not run_build():
             win["task_status"] = "build_failed"
             # ⚠️ 不更新 last_processed_wsl_cycle，让下次 cron 重试
@@ -661,8 +673,7 @@ def _do_check_and_run():
     else:
         log("源码无变化，跳过打包（使用上次构建产物）")
 
-    # 5c. 清理Chrome + 启动服务
-    cleanup_chrome()
+    # 5c. 启动服务（Chrome 由 needs_build 中的 cleanup_chrome 处理，不 build 时复用现有 Chrome）
     server_proc, err = start_server()
     if server_proc is None:
         win["task_status"] = "test_failed"
@@ -725,8 +736,25 @@ def _do_check_and_run():
                 active_platforms = [p for p in all_web if p not in excluded_platforms]
                 e_extra = ["--platforms"] + active_platforms
                 log(f"  [E 排除] 排除平台: {sorted(excluded_platforms)}，实际测试: {active_platforms}")
-            summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=e_extra, skip_aggregation=skip_aggregation)
+            summary, ok = run_uat_test(server_proc, fix_mode=is_fix_mode, extra_args=e_extra, skip_aggregation=skip_aggregation, clear_report=True)
             pipeline_stage = 'E'
+
+            # E 阶段结果验证：防止回退到 C 阶段陈旧报告
+            if ok and summary:
+                e_actual = summary.get("total_tests", 0)
+                # 排除平台后至少应有 len(active_platforms) × 1 prompt 的结果
+                e_expected_min = max(5, len(active_platforms)) if excluded_platforms else 6
+                if e_actual < e_expected_min:
+                    log(f"[E] 结果异常: total_tests={e_actual} < 预期最小值 {e_expected_min}，E 阶段可能未执行或子进程静默失败", "WARNING")
+                    # 回退到 C 阶段报告 → 标记 E 阶段重试，不更新 last_processed
+                    stop_server(server_proc)
+                    win["task_status"] = "test_failed"
+                    win["last_update"] = f"E阶段未执行: 仅 {e_actual} 项结果(预期 ≥{e_expected_min})，疑似回退到 C 阶段陈旧报告"
+                    win["next_action"] = "需 cc4dev 分析 E 阶段子进程失败原因"
+                    write_json(WINDOWS_STATUS, win)
+                    append_comm_log(f"[E] failed cycle={wsl_cycle}: E 阶段子进程未执行(仅 {e_actual}/{e_expected_min} 项)")
+                    log(f"  → E 阶段验证失败，不更新 last_processed_wsl_cycle")
+                    return 1
         else:
             log(f"[C] 烟雾测试失败")
             # 烟雾测试失败 → 直接写失败状态，不更新 last_processed_wsl_cycle
@@ -830,11 +858,15 @@ def _do_check_and_run():
             win["last_update"] = f"UAT失败: {summary.get('error', '未知')}"
             append_comm_log(f"UAT failed cycle={wsl_cycle}: {summary.get('error', '未知')}")
 
-        # ⚠️ C 阶段失败不更新 last_processed_wsl_cycle，让下次 cron 重试
-        if pipeline_stage == 'C':
-            log(f"  C failed, skip last_processed")
+        # ⚠️ C/E 阶段失败不更新 last_processed_wsl_cycle，让下次 cron 重试
+        if pipeline_stage in ('C', 'E'):
+            if pipeline_stage == 'C':
+                log(f"  C failed, skip last_processed")
+            else:
+                log(f"  E failed, skip last_processed（等待修复重试）")
+                win["last_update"] += " (E阶段失败，保留重试机会)"
         else:
-            # E阶段或旧版：保留 last_processed 更新（防止卡死）
+            # 旧版/异常：保留 last_processed 更新（防止卡死）
             win["last_processed_wsl_cycle"] = wsl_cycle
             win["last_update"] += " (已标记last_processed避免卡死)"
 
@@ -845,6 +877,13 @@ def _do_check_and_run():
 
 
 if __name__ == "__main__":
+    if "--cleanup" in sys.argv:
+        log("=== cleanup 模式: 仅清理僵尸进程 ===")
+        cleanup_stale_test_processes()
+        cleanup_chrome()
+        log("=== cleanup 完成 ===")
+        sys.exit(0)
+
     try:
         sys.exit(check_and_run())
     except KeyboardInterrupt:
