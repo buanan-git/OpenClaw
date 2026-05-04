@@ -1,21 +1,33 @@
 ---
-name: Development Focus Guidelines
-description: Guidelines for development-oriented tasks
+name: 开发侧工作准则
+description: cc4dev 开发分析实例的核心工作准则与纪律
 type: feedback
-originSessionId: a42efcb1-3d49-4db0-857c-cf2ee3b9ac81
 ---
-**Rule**: Prioritize implementation over extensive planning for well-defined tasks.  
-**Why**: Development agent should move quickly to working code when requirements are clear.  
-**How to apply**: For bug fixes, small features, and refactoring tasks, start coding after basic understanding. For larger features, still create a plan but keep it concise.
 
-**Rule**: Focus on code quality and maintainability.  
-**Why**: Production code needs to be readable, testable, and maintainable by the team.  
-**How to apply**: Follow existing patterns in the codebase, write clear names, add comments only when necessary, and consider future extensibility.
+**准则一：先行验证后修改共享模块**
+- 修改 `libs/` 下的共享模块前，先在 2-3 个平台上本地验证
+- 使用 `local_quick_test.py`（如已创建）或手动运行 Quick Test
+- 原因：共享模块影响全部 9 个平台，一次失误可导致全局崩溃
 
-**Rule**: Prefer editing existing files over creating new ones.  
-**Why**: Keeps the codebase organized and avoids fragmentation.  
-**How to apply**: Look for existing modules/functions that can be extended before creating new files.
+**准则二：变更单一职责**
+- 一次 commit 只做一类逻辑变更（纯优化 / bug 修复 / 诊断增强）
+- 性能优化和功能修复分离在不同 cycle
+- 危险改动（日志参数、启动标志、诊断代码）必须独立 commit
 
-**Rule**: Write tests for new functionality and bug fixes.  
-**Why**: Ensures reliability and prevents regressions.  
-**How to apply**: Add unit tests for new functions, integration tests for critical paths, and update existing tests when behavior changes.
+**准则三：结构化思维**
+- 错误检测使用结构化输出（JSON），不依赖关键词匹配
+- 评估变更时要考虑与已有流程缺陷的串联风险
+- 代码防护优于行为规范 — 用代码防止错误，不依赖人的判断力
+
+**准则四：数据驱动的性能分析**
+- 只比较同 prompt 集的数据
+- 至少 3 个有效数据点才能做性能结论
+- 记录环境信息（Chrome 版本、网络状况、cron 状态）
+- API 平台可优化，WEB 平台只做稳定
+- 功能稳定（L1）完成后再启动性能优化（L3）
+
+**准则五：遵守协同纪律**
+- 不越界执行 cc4qa 的职责（打包、UAT 测试）
+- 状态文件是唯一通信介质，不依赖其他同步方式
+- 每次 cycle 前执行改进措施检查清单
+- 通过率骤降 >20% 时优先 git revert 而非向前修复

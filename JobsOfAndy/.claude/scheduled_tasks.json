@@ -1,18 +1,10 @@
 {
   "tasks": [
     {
-      "id": "0166883b",
-      "cron": "50 14 * * *",
-      "prompt": "检查 Cycle 21 UAT 测试进度。测试于 14:24 启动，fix mode 动态超时。读取 windows_status.json 确认测试状态。如果已完成，读取测试结果；如果还在进行，报告当前进度。主要检查：windows_status.json、uat_web_mode_report.json、communication.log 最新条目。",
-      "createdAt": 1777876296080,
-      "createdBySessionId": "75d55d79-ceff-4dce-be9b-318a779e09c1",
-      "createdByPid": 4764
-    },
-    {
-      "id": "d2df7c5f",
+      "id": "b7366df4",
       "cron": "7,12,17,22,27,32,37,42,47,52,57 * * * *",
       "prompt": "执行定时UAT巡检：运行 python D:\\OpenClaw\\JobsOfAndy\\.claude\\sync\\cron_uat_check.py",
-      "createdAt": 1777890506470,
+      "createdAt": 1777897653123,
       "recurring": true,
       "createdBySessionId": "75d55d79-ceff-4dce-be9b-318a779e09c1",
       "createdByPid": 4764

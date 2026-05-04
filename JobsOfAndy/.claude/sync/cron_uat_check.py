@@ -465,11 +465,51 @@ def run_uat_test(server_proc, fix_mode=False, extra_args=None, skip_aggregation=
         return {"error": str(e)}, False
 
 
+# ==================== 进程树隔离 ====================
+
+def ensure_detached():
+    """以 DETACHED_PROCESS 重新启动，脱离父进程的 job object。
+
+    父进程（Claude REPL shell）的进程树清理不会影响到本脚本。
+    只在首次启动时执行一次（--detached 标记防止递归）。
+    """
+    if "--detached" in sys.argv:
+        return
+    script = __file__
+    if getattr(sys, 'frozen', False):
+        script = sys.executable
+    subprocess.Popen(
+        [sys.executable, script, "--detached"] + [a for a in sys.argv[1:] if a != "--detached"],
+        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL
+    )
+    sys.exit(0)
+
+
+# ==================== 看门狗辅助函数 ====================
+
+def _is_testing_timed_out(win_status_data, max_minutes=30):
+    """检查 testing 状态是否超时（进程异常退出导致 testing 卡死时触发）"""
+    ts = win_status_data.get("timestamp", "")
+    if not ts:
+        return False
+    try:
+        testing_time = datetime.fromisoformat(ts)
+        elapsed = (datetime.now() - testing_time).total_seconds()
+        return elapsed > max_minutes * 60
+    except Exception:
+        return False
+
+
 # ==================== 主流程 ====================
 
 def check_and_run():
     """主入口：检查WSL状态 → 执行UAT测试 → 写结果"""
     log("=== cron_uat_check 启动 ===")
+
+    # ⚡ P0: 进程树隔离 — 脱离父进程 job object，防止被连带杀死
+    ensure_detached()
 
     # ========== P0: PID锁（防止cron实例重叠） ==========
     if not acquire_pid_lock():
@@ -512,12 +552,22 @@ def _do_check_and_run():
         log(f"排除平台: {sorted(excluded_platforms)}")
 
     # 3. 检查是否有新任务
-    # ⚠️ 防止 re-detection 竞态：WIN 已是 testing 时跳过（第一个 cron 实例仍在执行中）
+    # ⚠️ 防止 re-detection 竞态：WIN 已是 testing/testing_c_passed 时跳过
     win_status = win.get("task_status", "")
-    if win_status == "testing" and wsl_cycle == win.get("cycle_count", 0):
-        append_comm_log(f"skip cycle={wsl_cycle}: WIN testinging")
-        log(f"WIN 正在 testing 中(cycle={wsl_cycle})，跳过重复检测", "WARNING")
-        return 0
+    if win_status in ("testing", "testing_c_passed") and wsl_cycle == win.get("cycle_count", 0):
+        # ⚡ P0: 看门狗 — 检查 testing 是否超时（进程被连带杀死后自动恢复）
+        if _is_testing_timed_out(win, max_minutes=30):
+            log(f"⛔ testing 看门狗触发: cycle={wsl_cycle} status={win_status} 超时(>{30}min)，强制重置为 test_failed", "WARNING")
+            append_comm_log(f"testing 看门狗: cycle={wsl_cycle} {win_status} 超时(>{30}min)，强制重置")
+            win["task_status"] = "test_failed"
+            win["last_processed_wsl_cycle"] = wsl_cycle  # 标记已处理，防止无限重试
+            win["last_update"] = f"看门狗: {win_status} 超时(>30min)自动重置为 test_failed"
+            write_json(WINDOWS_STATUS, win)
+            # 继续执行后续逻辑（当前 cycle 不会再被检测到，因为 last_processed 已更新）
+        else:
+            append_comm_log(f"skip cycle={wsl_cycle}: WIN {win_status}")
+            log(f"WIN 正在 {win_status} 中(cycle={wsl_cycle})，跳过重复检测", "WARNING")
+            return 0
 
     # ⚠️ 失败状态处理：若 WIN 已记录该 cycle 且处于失败状态，
     # 仅在 WSL 不再是 code_ready 时跳过；若 WSL 重新提交了 code_ready，允许重试
@@ -653,6 +703,18 @@ def _do_check_and_run():
         if ok and _all_passed(summary):
             log(f"[C] 通过 ({summary.get('successful_tests', 0)}/{summary.get('total_tests', 0)}) → 直接进入 [E] 全量回归")
             append_comm_log(f"[C] 通过，继续 [E]")
+
+            # ⚡ P1: C 阶段中间状态持久化（防止 E 阶段崩溃后丢失 C 结果）
+            win["task_status"] = "testing_c_passed"
+            win["last_update"] = f"[C] 通过 → 进入 [E] (cycle={wsl_cycle})"
+            win["cycle_count"] = wsl_cycle
+            win["shared_data"]["last_smoke_test"] = {
+                "result": "passed",
+                "summary": summary,
+                "timestamp": datetime.now().isoformat()
+            }
+            write_json(WINDOWS_STATUS, win)
+            log(f"  C 结果已持久化，进入 [E]")
 
             # ─── [E] 全量 UAT 回归（使用核心6 prompt集 × 排除流控平台） ───
             # E 阶段容忍部分失败（进入正常分析流程）

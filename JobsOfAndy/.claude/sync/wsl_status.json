@@ -1,33 +1,33 @@
 {
   "instance_id": "cc4dev",
   "host": "windows (migrated from WSL 2026-05-04)",
-  "task_status": "idle",
-  "cycle_type": "normal",
-  "cycle_count": 23,
-  "last_processed_win_cycle": 23,
-  "last_update": "Cycle 23 分析完成 — VERIFIED ✅。30/30(100%)首次完美回归。GPT轮询↓727ms(partial)/QW条件sleep↓1,127ms(超预期)/QW缓存↓421ms(partial)。5-core调整基线~8,459ms。报告: cycle23_analysis_report.md。建议提交git。",
-  "next_action": "等待用户/cc4dev 确认提交 git 或进入 Cycle 24",
-  "current_task": "Cycle 23 分析完成 — 待决策",
-  "timestamp": "2026-05-04T15:50:00+08:00",
+  "task_status": "analyzed",
+  "cycle_type": "fix",
+  "cycle_count": 24,
+  "last_processed_win_cycle": 24,
+  "last_update": "Cycle 24 分析完成 — VERIFIED ✅。E阶段 46/54(85.2%)，排除GM+CD后 46/46(100%)。KM 有效基线 10,882ms→4,612ms(↓57.6%) — Cycle 24 最大成功。QW detection_overhead 短prompt退化(↑100%)需 Cycle 25 修复。完整报告: releaseLog/cycle_reports/cycle24_analysis_report.md。建议提交git。",
+  "next_action": "git commit + 启动 Cycle 25 (QW detection_overhead 修复)",
+  "current_task": "Cycle 24 分析完成 — KM COPY_FAILED 修复验证通过，QW detection_overhead 退化待 Cycle 25 修复",
+  "timestamp": "2026-05-04T20:00:00+08:00",
   "code_changes": {
     "files_modified": [
       "libs/tokenless/llmchat_final.py"
     ],
-    "changes_summary": "Cycle 23 性能优化(3项): ① GPT find_input_box 轮询 6→3 次(预期 fill_submit ↓1,500ms) ② QW fill_input 条件性 sleep 按文本长度 0.5/0.8/1.5s(预期 ↓700-1,000ms) ③ QW _try_copy_as_markdown 操作栏选择器缓存(预期 copy_find ↓1,500ms 非首次). 总预期: 5-core 基线 8,742ms → ~6,500-7,000ms."
+    "changes_summary": "Cycle 24 三项优化: ① GPT 轮询 3→2轮+final 1s→0.5s(保留) ② QW 下拉菜单固定sleep→轮询(保留)+剪贴板轮询10→5→回退10(COPY_FAILED根因) ③ 导航后sleep 1.5s→3s 回退. 新增: QW NOISE_STABLE_SECS 180→30(detection_overhead修复). 修复: menu_selectors前向引用NameError(导致下拉轮询从未实际执行). 修复: KM提前退出路径(内容为空时继续等待DOM渲染)+KimiHandler DOM文本回退(segment-assistant选择器)+get_page_content KM选择器."
   },
   "shared_data": {
     "smoke_test": {
-      "description": "Cycle 23 性能优化烟雾测试: 验证 GPT+QW 核心改动平台功能正常",
-      "platforms": ["GPT", "QW"],
+      "description": "Cycle 24 烟雾测试(重试4): 修复 KM COPY_FAILED (DOM渲染竞态+回退选择器). 验证 GPT+QW+KM ai_intro 全部通过",
+      "platforms": ["GPT", "QW", "KM"],
       "prompt": "ai_intro",
       "rounds": 1,
       "max_duration_seconds": 180,
-      "purpose": "验证 GPT fill_submit 轮询缩减 + QW 条件性 sleep + Markdown 缓存不破坏基本功能",
-      "pass_condition": "GPT + QW ai_intro 全部通过",
+      "purpose": "验证 KM DOM 渲染等待 + DOM 文本回退 后 ai_intro 正常通过",
+      "pass_condition": "GPT + QW + KM ai_intro 全部通过",
       "fail_action": "设 task_status=smoke_test_failed，不启动正式UAT"
     },
     "uat_strategy": {
-      "description": "A(cc4dev预验证已完成) → C(烟雾测试) → E(全量UAT回归). 自 Cycle 23 起取消 D 阶段.",
+      "description": "A(cc4dev预验证已完成) → C(烟雾测试重试) → E(全量UAT回归). 自 Cycle 23 起取消 D 阶段.",
       "stages": {
         "A": {
           "name": "pre_validate.py 静态验证",
@@ -37,48 +37,55 @@
           "purpose": "语法检查 + import 验证 + None guard AST 扫描 + 文件结构检查",
           "pass_condition": "exit code 0 (全pass) 或 2 (仅warn，允许提交)"
         },
-        "B": {
-          "name": "git diff 定向分析",
-          "executor": "cc4dev",
-          "timing": "提交 code_ready 前 (与A同时)",
-          "tools": ["pre_validate.py --diff-only"],
-          "purpose": "只分析 git diff 涉及改动的函数，避免全量误报",
-          "pass_condition": "改动函数中关键调用点全部有 None guard"
-        },
         "C": {
           "name": "烟雾测试 (Smoke Test)",
           "executor": "cc4qa",
           "timing": "检测到 code_ready 后，正式UAT前",
-          "tools": ["uat_playwright_test.py --smoke-test --platforms GPT,QW --prompt ai_intro"],
-          "purpose": "最小化验证：GPT+QW 各1轮×ai_intro，~3min内完成",
-          "pass_condition": "GPT + QW 全部通过"
+          "tools": ["uat_playwright_test.py --smoke-test --platforms GPT,QW,KM --prompt ai_intro"],
+          "purpose": "最小化验证：GPT+QW+KM 各1轮×ai_intro，~3min内完成",
+          "pass_condition": "GPT + QW + KM 全部通过"
         },
         "E": {
           "name": "全量 UAT 回归测试",
           "executor": "cc4qa",
           "timing": "smoke test 通过后",
           "tools": ["uat_playwright_test.py --rounds 1 --skip-aggregation"],
-          "purpose": "全平台×核心6 prompt 回归验证 + 性能基线采集（自 Cycle 23 起取消 D 阶段）",
+          "purpose": "全平台×核心6 prompt 回归验证 + 性能基线采集",
           "pass_condition": "通过率 >= 历史基线"
         }
       },
       "abort_chain": "C 失败→smoke_test_failed; E 失败→标记 failed"
     },
-    "cycle23_optimizations": {
-      "1_GPT_polling": {
-        "change": "find_input_box 轮询 6→3 次 (line 8438)",
-        "expected": "GPT fill_submit ↓~1,500ms (10,300ms → 8,800ms)",
-        "risk": "LOW — 主路径 7 选择器 100ms 即可命中"
+    "cycle24_optimizations": {
+      "1_GPT_polling_2rounds": {
+        "change": "find_input_box 轮询 3→2 次 + final sleep 1s→0.5s (保留)",
+        "expected": "GPT fill_submit ↓~1,000ms (9,568ms → ~8,500ms)",
+        "risk": "LOW — 2轮+0.5s 最差 1.5s 充裕",
+        "status": "保留"
       },
-      "2_QW_conditional_sleep": {
-        "change": "fill_input 粘贴后 sleep 按文本长度动态调整 (line 5706)",
-        "expected": "QW fill_submit ↓700-1,000ms (短/中 prompt)",
-        "risk": "LOW — 有内容验证安全网"
+      "2_QW_dropdown_polling": {
+        "change": "下拉菜单 0.8s sleep → 10×100ms 轮询 (保留) + 剪贴板 5→10 轮回退 (COPY_FAILED根因)",
+        "expected": "QW copy_find ↓~1,150ms(下拉轮询) + 剪贴板稳定性恢复(10轮)",
+        "risk": "LOW — 下拉轮询保留，剪贴板回退10轮消除风险",
+        "status": "下拉轮询保留; 剪贴板回退10轮"
       },
-      "3_QW_markdown_cache": {
-        "change": "_try_copy_as_markdown 操作栏选择器缓存 (line 6208)",
-        "expected": "QW copy_find ↓~1,500ms (非首次调用)",
-        "risk": "LOW — 缓存失效自动回退全量遍历"
+      "3_nav_sleep_revert": {
+        "change": "导航后 sleep 1.5s → 3s 回退(5处+verify+Kimi login). GPT轮询+QW优化保留.",
+        "expected": "稳定性恢复，无 COPY_FAILED",
+        "risk": "LOW — 恢复 Cycle 23 原值",
+        "status": "回退至3s"
+      },
+      "4_QW_noise_stable_30": {
+        "change": "QW NOISE_STABLE_SECS 180→30 (流式平台不需要长噪音窗口)",
+        "expected": "QW detection_overhead_ms 16,708ms→~0ms，消除稳定检测延迟",
+        "risk": "LOW — QW 是流式平台，同 GPT/DS/KM 一样设30s",
+        "status": "已实施"
+      },
+      "5_menu_selectors_fix": {
+        "change": "menu_selectors 定义移至下拉轮询循环之前，修复前向引用 NameError",
+        "expected": "QW 下拉轮询正常执行，'复制为Markdown'菜单可被检测到，COPY_FAILED 消除",
+        "risk": "LOW — 变量定义提前，无任何逻辑改变",
+        "status": "已修复"
       }
     }
   }
