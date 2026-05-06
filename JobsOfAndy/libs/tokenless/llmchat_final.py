@@ -764,6 +764,7 @@ async def get_page_content(page):
         # 尝试多个选择器获取响应内容
         content_selectors = [
             '[class*="segment-assistant"]',  # KM专用（最新响应段）
+            '[data-message-author-role="assistant"]',  # Claude.ai 专用
             '.markdown-body',
             '.ds-markdown',
             '[class*="message"]:last-child',
