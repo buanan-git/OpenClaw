@@ -4568,21 +4568,38 @@ class DoubaoHandler(BaseHandler):
             js_elem = await self.page.evaluate_handle(f"""() => {{
                 const xMin = {db_x_min}, xMax = {db_x_max};
                 const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
-                const all = [...document.querySelectorAll('button')].filter(btn => {{
+                // 优先语义选择：含 copy 关键词的 button（O(1)，缩小候选集）
+                const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
+                const allButtons = [...document.querySelectorAll('button')];
+                const candidates = allButtons.filter(btn => {{
+                    const r = btn.getBoundingClientRect();
+                    if (r.width < 5 || r.height < 5) return false;
+                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                    if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) return false;
+                    const combined = [
+                        btn.textContent || '',
+                        btn.getAttribute('aria-label') || '',
+                        btn.getAttribute('title') || '',
+                        btn.getAttribute('class') || ''
+                    ].join(' ').toLowerCase();
+                    return copyKeywords.some(k => combined.includes(k));
+                }});
+                // 语义命中直接排序返回；无语义命中回退全量 button 过滤
+                const pool = candidates.length > 0 ? candidates : allButtons.filter(btn => {{
                     const r = btn.getBoundingClientRect();
                     if (r.width < 5 || r.height < 5) return false;
                     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
                     return cx >= xMin && cx <= xMax && cy >= yMin && cy <= yMax;
                 }});
-                if (!all.length) return null;
-                all.sort((a, b) => {{
+                if (!pool.length) return null;
+                pool.sort((a, b) => {{
                     const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
                     const ya = ra.top + ra.height / 2, yb = rb.top + rb.height / 2;
                     if (Math.abs(ya - yb) > 5) return yb - ya;  // Y 降序
                     return (ra.left + ra.width / 2) - (rb.left + rb.width / 2);  // 同行 X 升序
                 }});
-                const maxY = all[0].getBoundingClientRect().top + all[0].getBoundingClientRect().height / 2;
-                const sameRow = all.filter(b => {{
+                const maxY = pool[0].getBoundingClientRect().top + pool[0].getBoundingClientRect().height / 2;
+                const sameRow = pool.filter(b => {{
                     const r = b.getBoundingClientRect();
                     return Math.abs(r.top + r.height / 2 - maxY) <= 5;
                 }});
@@ -9258,7 +9275,7 @@ class GeminiHandler(BaseHandler):
 
             # 点击输入框确保聚焦（降低超时，失败时用 JS 强制聚焦）
             try:
-                await input_element.click(timeout=5000)
+                await input_element.click(timeout=2000)
             except Exception as click_err:
                 iprint(f"  [Gemini] 普通点击失败({type(click_err).__name__})，尝试 JS 聚焦...")
                 try:
