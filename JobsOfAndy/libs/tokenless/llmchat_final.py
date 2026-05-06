@@ -1283,7 +1283,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
         'tongyi.aliyun.com': 6,
         'doubao.com': 8,
-        'kimi.com': 8,
+        'kimi.com': 6,  # C53: 8→6 (1.8s窗口，KM流式稳定足够)
         'chatgpt.com': 8,
         'deepseek.com': 6,  # Cycle 49: 9→6 基础值（1.2s窗口，短prompt快速退出），长内容在循环内动态升至12
     }
@@ -1296,15 +1296,8 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _ds_stable_upgraded = False
     last_log_time = time.time()
     last_meaningful_change_time = time.time()  # 最近一次实质增长（>=MIN_NEW_CONTENT）的时间
-    # GM/DB 批量 DOM 提交：通过生成信号进入此阶段时，内容尚未写入 DOM（new_content_added=0），
-    # 禁用噪音稳定（NOISE_STABLE_SECS）避免30s内误判完成并返回旧内容；改用更大的值（与 timeout 对齐）
-    # QW 是流式平台(非批量提交)，不需要长噪音窗口，设为 30 秒
-    NOISE_STABLE_SECS = 120 if _is_gm else 90 if _is_db else 45 if _is_km else 30  # Cycle 51: GM 300→120, DB 180→90（C46 5s过短，恢复保守值30s；DS稳定窗口由stable_required=6保障）
-    _gm_db_deadlock_retries = 0  # 防死锁：is_generating() 重置计数器
-    _MAX_DEADLOCK_RETRIES = 2     # 最多允许 2 次 is_generating() 重置
-    # Cycle 41: QW 增长率跟踪已移除（同 Cycle 40 DB 模式，净负收益 +75% 退化）
-    _MAX_DYNAMIC_NOISE_SECS = 360  # 动态调整上限（与 GM 的 300s 对齐，给 DB 留余量）
-    _MIN_GROWTH_RATE_FOR_EXTEND = 3.0  # 字符/秒，低于此速率认为接近完成
+    # GM/DB 批量 DOM 提交：生成信号进入 Phase 2 时内容尚未写入 DOM，使用长噪音窗口等待内容出现
+    NOISE_STABLE_SECS = 120 if _is_gm else 90 if _is_db else 30
 
     while True:
         await asyncio.sleep(check_interval)
@@ -1354,78 +1347,53 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         except:
             pass
 
-        # 稳定性检测
+        # 稳定性检测 — C53 简化：三路分支（实质增长/微小变化/无变化）
         new_content_added = current_length - baseline_length
-        if current_length != prev_length:
-            # Cycle 41: 使用每次变化的增量 delta（而非累积 new_content_added）
-            # 修复：累积量 first_flush 后永远 >= MIN_NEW_CONTENT，使后续所有微小变化
-            # 都完全重置稳定计数 → 短 prompt 检测死循环
-            delta = current_length - prev_length
-            prev_length = current_length
-            # Cycle 28: QW content trickle — 微小 DOM 更新(~30 chars/2-3s)在生成完成后持续重置
-            # no_change_count=0，使 detection_overhead 被延长至 ~8s。只有当新增量 >=30 chars
-            # 时才完全重置稳定计数；微小变化只衰减 1 步，避免 trickle 无限推迟稳定判定。
-            # Cycle 40: MIN_NEW_CONTENT 100→30 修复短prompt(<100 chars)检测死循环
-            if delta >= MIN_NEW_CONTENT:
-                no_change_count = 0
-            else:
-                no_change_count = max(0, no_change_count - 1)
-            # 只有实质增长（>=MIN_NEW_CONTENT）才更新"最近有意义变化"时间戳
-            if delta >= MIN_NEW_CONTENT:
-                last_meaningful_change_time = time.time()
-            # ===== Cycle 41: QW 增长率跟踪已移除（同 DB 模式，净负收益 +75% 退化）=====
+        delta = current_length - prev_length
+        prev_length = current_length
+
+        if delta >= MIN_NEW_CONTENT:
+            # 实质增长 ≥30 chars → 完全重置稳定计数
+            no_change_count = 0
+            last_meaningful_change_time = time.time()
+        elif delta > 0:
+            # 微小 DOM 更新 (<30 chars) → 不后退也不增加，等真正的无变化帧
+            # 后退策略(max(0,N-1))会导致流式输出(<30 chars/次)的平台计数器永远无法累积
+            pass
         else:
-            # ===== 关键修复：new_content_added <= 0 时跳过稳定计数（内容尚未写入 DOM），
-            # 但 new_content_added > 0 时允许正常稳定计数，避免短响应卡死在噪音窗口 =====
-            if new_content_added <= 0:
-                # Fallback：内容有微量但长时间无实质增长（UI噪音导致永远<阈值的场景，如Gemini）
+            # 内容长度无变化
+            if new_content_added > 0:
+                # 内容已写入 DOM → 正常稳定计数 + 判定
+                no_change_count += 1
+                if no_change_count % 2 == 0:
+                    print(f"  [稳定检测] 第{no_change_count}/{stable_required}次稳定 (响应长度: {current_length}, 新增: {new_content_added})")
+                if no_change_count >= stable_required:
+                    if preload_task and not preload_task.done():
+                        await preload_task
+                        print(f"  [预加载] 完成，已加载 {len(preload_manager.preloaded_elements)} 个元素")
+                    detection_overhead_ms = (time.time() - last_meaningful_change_time) * 1000
+                    eprint(f"[性能] 检测开销耗时: {detection_overhead_ms:.0f}ms")
+                    current_content = await get_page_content(page)
+                    print(f"  [OK] 流式响应完成 (耗时: {elapsed:.1f}秒, 连续{stable_required}次稳定)")
+                    return True, current_content, current_length
+            else:
+                # 内容尚未写入 DOM → 噪音窗口等待
                 noise_secs = time.time() - last_meaningful_change_time
-                # new_content_added < 0：内容已写入 DOM 但新回答比历史基线短（如 DB/GM 上一轮是长响应）
-                # 此时不需要等 300s（那是为了等内容出现），30s 稳定就可以判断完成
-                # new_content_added == 0：内容尚未出现（GM/DB 批量提交还未写入 DOM），需要等 300s
                 effective_noise_stable = 30 if new_content_added < 0 else NOISE_STABLE_SECS
+
                 if noise_secs >= effective_noise_stable:
-                    # ===== GM/DB 根因修复：内容未出现但仍在生成时，不返回空内容 =====
-                    if new_content_added == 0 and (_is_gm or _is_db or _is_km):
-                        still_generating = await is_generating()
-                        if still_generating and _gm_db_deadlock_retries < _MAX_DEADLOCK_RETRIES:
-                            # ===== 验证生成信号真实性（排除stale残留）=====
-                            _signal_verified = False
-                            try:
-                                _cur_len = await get_response_length()
-                                if _cur_len is not None and _cur_len > baseline_length + 50:
-                                    _signal_verified = True
-                                if _is_gm and 'gm_response' in initial_item_counts:
-                                    _gm_now = await page.evaluate("() => document.querySelectorAll('model-response').length")
-                                    if _gm_now > initial_item_counts['gm_response']:
-                                        _signal_verified = True
-                                if _is_db and 'db_answer' in initial_item_counts:
-                                    _db_now = await page.evaluate("() => document.querySelectorAll('[class*=\"answerItem\"], [class*=\"answer-item\"], [class*=\"chatItem\"]').length")
-                                    if _db_now > initial_item_counts['db_answer']:
-                                        _signal_verified = True
-                                if _is_km and 'km_segment' in initial_item_counts:
-                                    _km_now = await page.evaluate("() => document.querySelectorAll('[class*=\"segment-assistant\"]').length")
-                                    if _km_now > initial_item_counts['km_segment']:
-                                        _signal_verified = True
-                            except Exception:
-                                _signal_verified = True  # 验证异常时信任原始信号
-                            if not _signal_verified:
-                                print(f"  [噪音稳定] ⚠️ GM/DB/KM 生成信号({still_generating})但内容/元素未增长，视为stale残留，强制退出")
-                            else:
-                                # 生成确认活跃，缩短重检间隔至30s
-                                _gm_db_deadlock_retries += 1
-                                print(f"  [噪音稳定] ⚠️ GM/DB/KM 仍在生成({still_generating})，30s后重检...(死锁计数 {_gm_db_deadlock_retries}/{_MAX_DEADLOCK_RETRIES})")
-                                last_meaningful_change_time = time.time() - min(NOISE_STABLE_SECS - 30, 270)
-                                continue
-                        elif still_generating:
-                            print(f"  [噪音稳定] ⚠️ GM/DB/KM is_generating() 死锁(已达{_MAX_DEADLOCK_RETRIES}次上限)，强制退出返回现有内容")
+                    # GM/DB/KM 内容未出现但仍在生成时，延长等待（最多额外 2 个噪音窗口）
+                    if new_content_added == 0 and (_is_gm or _is_db or _is_km) and noise_secs < NOISE_STABLE_SECS * 3:
+                        still_gen = await is_generating()
+                        if still_gen:
+                            print(f"  [噪音稳定] ⚠️ {_url} 仍在生成({still_gen})但内容未出现，延长等待...")
+                            last_meaningful_change_time = time.time() - (NOISE_STABLE_SECS - 30)
+                            continue
                     print(f"  [噪音稳定] 新增内容 {new_content_added} 字符，已 {noise_secs:.0f}s 无实质增长，视为响应完成")
                     current_content = await get_page_content(page)
                     return True, current_content, current_length
-                # 新内容未出现，继续等待（不计入稳定次数）
-                if no_change_count == 0:  # 首次触发时打印一次警告
-                    print(f"  [等待新内容] 新增内容 {new_content_added} 字符，继续等待新内容写入 DOM...")
-                # === cycle=7: GM/DB 提前退出 — 内容未出现但生成已完成（send button 重新启用）===
+
+                # GM/DB/KM 提前退出：生成已完成但内容尚未写入 DOM
                 if new_content_added == 0 and (_is_gm or _is_db or _is_km) and noise_secs >= 30:
                     _still_gen = await is_generating()
                     if not _still_gen:
@@ -1433,28 +1401,12 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         if current_content and len(current_content.strip()) > 50:
                             print(f"  [等待新内容] ⚠️ is_generating() 已返回 False，生成已完成，提前退出")
                             return True, current_content, current_length
-                        # Cycle 24: KM/KM 等批量提交模式，DOM 可能尚未渲染完成
-                        # 内容为空/过短时继续等待，避免返回空内容导致 COPY_FAILED
-                        print(f"  [等待新内容] is_generating()=False 但内容为空({len(current_content or '')}字符)，继续等待 DOM 渲染...")
+                        print(f"  [等待新内容] is_generating()=False 但内容为空，继续等待 DOM 渲染...")
                         last_meaningful_change_time = time.time() - (NOISE_STABLE_SECS - 60)
-                        continue
-            # Cycle 41: QW 动态稳定已移除（增长率跟踪已完全移除）
-            # Cycle 41: QW 动态稳定跳过已移除（同 Cycle 40 DB 模式）
-            no_change_count += 1
-            if no_change_count % 2 == 0:
-                print(f"  [稳定检测] 第{no_change_count}/{stable_required}次稳定 (响应长度: {current_length}, 新增: {new_content_added})")
 
-            if no_change_count >= stable_required:
-                # 等待预加载任务完成
-                if preload_task and not preload_task.done():
-                    await preload_task
-                    print(f"  [预加载] 完成，已加载 {len(preload_manager.preloaded_elements)} 个元素")
-
-                detection_overhead_ms = (time.time() - last_meaningful_change_time) * 1000
-                eprint(f"[性能] 检测开销耗时: {detection_overhead_ms:.0f}ms")
-                current_content = await get_page_content(page)
-                print(f"  [OK] 流式响应完成 (耗时: {elapsed:.1f}秒, 连续{stable_required}次稳定)")
-                return True, current_content, current_length
+                if no_change_count == 0:
+                    print(f"  [等待新内容] 新增内容 {new_content_added} 字符，继续等待新内容写入 DOM...")
+                continue  # 不计入稳定计数
 
     # 等待预加载任务完成
     if preload_task and not preload_task.done():
