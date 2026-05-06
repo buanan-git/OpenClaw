@@ -6890,7 +6890,14 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
     # === 基线 v1.1.1 优化：锁外准备（scroll/hover/overlay），锁内只做 click+read ===
     # 原设计：整个流程都在锁内，持锁 7-15s
     # 优化后：scroll/hover/overlay（~0.5-2s）在锁外，锁内仅 copy→click→poll→paste（~0.5-3s）
-    await copy_button.scroll_into_view_if_needed()
+    # Cycle 52: CD copy_button ElementHandle 悬空修复 — Claude.ai 首次点击后重新渲染 DOM，
+    # 重试时 scroll_into_view_if_needed() 抛出 "Element is not attached to the DOM"。
+    # 修复：try/except 包裹，悬空时返回 None 让外层重试重新解析元素。
+    try:
+        await copy_button.scroll_into_view_if_needed()
+    except Exception as e:
+        iprint(f"  [ERR] 复制按钮元素已失效（DOM 重渲染，需重新查找）: {type(e).__name__}")
+        return None  # 返回 None 让调用方重新解析元素再重试
     await asyncio.sleep(0.2)
     try:
         overlay_sels = [
