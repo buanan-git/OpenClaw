@@ -1283,7 +1283,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
         'tongyi.aliyun.com': 6,
         'doubao.com': 8,
-        'kimi.com': 6,  # C53: 8→6 (1.8s窗口，KM流式稳定足够)
+        'kimi.com': 8,  # C56: 6→8 回退（C55 确认 8→6 无收益 -0.3%）
         'chatgpt.com': 8,
         'deepseek.com': 6,  # Cycle 49: 9→6 基础值（1.2s窗口，短prompt快速退出），长内容在循环内动态升至12
     }
@@ -1353,13 +1353,22 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         prev_length = current_length
 
         if delta >= MIN_NEW_CONTENT:
-            # 实质增长 ≥30 chars → 完全重置稳定计数
+            # 实质增长 ≥100 chars → 完全重置稳定计数
             no_change_count = 0
             last_meaningful_change_time = time.time()
+            # C56: DOM替换（DB/QW新answerItem替代旧元素）→ 新元素内容可能低于旧基线
+            if new_content_added < 0:
+                baseline_length = current_length
         elif delta > 0:
-            # 微小 DOM 更新 (<30 chars) → 不后退也不增加，等真正的无变化帧
-            # 后退策略(max(0,N-1))会导致流式输出(<30 chars/次)的平台计数器永远无法累积
-            pass
+            # 微小 DOM 更新 (<100 chars) → 更新检测时间但不过早判定稳定
+            # C56: 必须更新 last_meaningful_change_time，否则 detection_overhead
+            # 停留在 Phase 2 起始点→DB+108%/DS+29% 虚高
+            last_meaningful_change_time = time.time()
+            # C56: DOM替换场景（DB/QW）— 新元素内容 < 旧基线时
+            # new_content_added 为负值→卡在噪音路径。抬起基线至当前内容
+            if new_content_added < 0:
+                baseline_length = current_length
+                no_change_count = 0
         else:
             # 内容长度无变化
             if new_content_added > 0:
