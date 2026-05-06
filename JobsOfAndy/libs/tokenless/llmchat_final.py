@@ -1376,6 +1376,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             # 内容长度无变化
             if new_content_added > 0:
                 # 内容已写入 DOM → 正常稳定计数 + 判定
+                # C58: CD 首次稳定计数时更新计时基点（此前 last_meaningful_change_time 停在首个大 delta 时刻）
+                if _is_cd and no_change_count == 0:
+                    last_meaningful_change_time = time.time()
                 no_change_count += 1
                 if no_change_count % 2 == 0:
                     print(f"  [稳定检测] 第{no_change_count}/{stable_required}次稳定 (响应长度: {current_length}, 新增: {new_content_added})")
