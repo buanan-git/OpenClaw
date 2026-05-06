@@ -1155,18 +1155,71 @@ def _aggregate_effective_baselines(all_results):
     return aggregated
 
 
+# 内容质量阈值
+MIN_CONTENT_LENGTH = 150  # 任何平台响应的最少字符数
+PROMPT_SIMILARITY_MARGIN = 30  # 内容长度比 prompt 长度多出的最小字符数（防复制 prompt 文本）
+
+
+def _assess_content_quality(status, content_length, prompt_text):
+    """
+    评估平台结果的内容质量。
+    返回 (is_valid, quality_tag) 元组。
+    quality_tag: "valid" | "error" | "timeout" | "empty_content" | "content_too_short" | "content_matches_prompt"
+    """
+    if status != "done":
+        return False, status  # error/timeout 直接视为无效
+
+    if not content_length or content_length == 0:
+        return False, "empty_content"
+
+    if content_length < MIN_CONTENT_LENGTH:
+        return False, "content_too_short"
+
+    # 检查内容是否与 prompt 文本相似（工具误复制 prompt 而非 LLM 响应）
+    if prompt_text and content_length <= len(prompt_text) + PROMPT_SIMILARITY_MARGIN:
+        return False, "content_matches_prompt"
+
+    return True, "valid"
+
+
 def _build_summary(all_results, prompts, rounds):
-    """汇总所有轮次结果并输出报告"""
+    """汇总所有轮次结果并输出报告，含内容质量验证"""
+    # 构建 prompt_id -> prompt_text 映射
+    prompt_dict = {p["id"]: p["text"] for p in prompts}
+
     total_platform_tests = sum(
         len(res.get("platform_results", {}))
         for round_data in all_results.values()
         for res in round_data.values()
     )
-    total_passed = sum(
-        sum(1 for r in res.get("platform_results", {}).values() if r.get("status") == "done")
-        for round_data in all_results.values()
-        for res in round_data.values()
-    )
+
+    # 按内容质量统计通过数
+    quality_issues = {}  # (prompt_id, platform) -> quality_tag
+    total_passed_raw = 0
+    total_passed_valid = 0
+    for round_key, round_data in all_results.items():
+        for prompt_id, res in round_data.items():
+            for plat, r in res.get("platform_results", {}).items():
+                if r.get("status") == "done":
+                    total_passed_raw += 1
+                    prompt_text = prompt_dict.get(prompt_id, "")
+                    is_valid, tag = _assess_content_quality(
+                        r.get("status"), r.get("content_length"), prompt_text
+                    )
+                    if is_valid:
+                        total_passed_valid += 1
+                    else:
+                        quality_issues.setdefault(prompt_id, {})[plat] = tag
+
+    # 记录内容质量警告
+    if quality_issues:
+        log(f"\n{'='*60}")
+        log(f"[内容质量警告] 以下结果内容无效（可能误复制 prompt 文本或内容过短）:")
+        for pid, plats in sorted(quality_issues.items()):
+            for plat, tag in sorted(plats.items()):
+                log(f"  {pid}/{plat}: {tag}")
+        log(f"{'='*60}")
+
     total_agg_attempts = sum(
         1 for round_data in all_results.values()
         for res in round_data.values()
@@ -1180,8 +1233,10 @@ def _build_summary(all_results, prompts, rounds):
 
     summary = {
         "total_tests": total_platform_tests,
-        "successful_tests": total_passed,
-        "success_rate": round(total_passed / total_platform_tests * 100, 1) if total_platform_tests else 0,
+        "successful_tests": total_passed_valid,
+        "successful_tests_raw": total_passed_raw,
+        "success_rate": round(total_passed_valid / total_platform_tests * 100, 1) if total_platform_tests else 0,
+        "quality_issues": quality_issues if quality_issues else None,
         "aggregate_success": total_agg_success,
         "total_aggregates": total_agg_attempts,
         "rounds": rounds,
@@ -1224,8 +1279,12 @@ def _output_report(summary, all_results):
            for round_data in all_results.values()
            for res in round_data.values()):
         agg_msg = "聚合: 已跳过 (--skip-aggregation)"
-    log(f"测试完成: {summary['successful_tests']}/{summary['total_tests']} 通过 ({summary['success_rate']}%), "
-        f"{agg_msg}")
+    raw = summary.get('successful_tests_raw', summary['successful_tests'])
+    if raw != summary['successful_tests']:
+        log(f"测试完成: {summary['successful_tests']}/{summary['total_tests']} 通过 (内容质量验证, 原{raw}通过)")
+    else:
+        log(f"测试完成: {summary['successful_tests']}/{summary['total_tests']} 通过 ({summary['success_rate']}%), "
+            f"{agg_msg}")
     log(f"截图已保存至: {SCREENSHOT_DIR}")
     log(f"{'='*60}")
 
