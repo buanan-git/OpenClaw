@@ -52,8 +52,9 @@ Step 5: AI 分析：
         ├─ 计算有效基线，对比前 N 轮数据
         ├─ 识别回归项和改善项
         ├─ 判断根因（代码变更 / 环境退化）
+        ├─ **执行 §6.3 4 模块分析（Module A-D，含 vs C19 对比）**
         └─ 记录 defects（需要 cc4dev 关注的问题）
-Step 6: 追加 communication.log（含完整分析）
+Step 6: 追加 communication.log（含完整分析 + §6.3 分阶段耗时报告）
 Step 7: 更新 token → {turn:dev, status:test_done, cycle:N, ts:now}
 Step 8: 结束本轮
 ```

@@ -28,6 +28,16 @@ type: feedback
 **Why**: 空分析使 cc4dev 无法判断下一步方向，破坏迭代效率。
 **How to apply**: 分析内容包括：通过率、有效基线对比前 N 轮、回归项/改善项、根因判断、defects 列表。
 
+**Rule**: 每次 test_done 必须按 §6.3 规范执行 4 模块（Module A-D）分阶段耗时分析，不得跳过。
+**Why**: 2026-05-06 用户明确要求：每个轮次都必须按次进行分阶段的耗时分析，并与 C19 对比。仅凭通过率和有效基线总览无法定位瓶颈所在阶段。Module A-D 提供了 input_locate/fill_submit/detection_overhead/copy_find 五个阶段的逐平台、逐 prompt 明细，是 dev 优化方向判断的核心数据源。
+**How to apply**: 
+  - 模块 A：全平台有效基线总览（含 vs C19 对比）
+  - 模块 B：每平台 5 阶段耗时明细（每平台一张表，逐 prompt）
+  - 模块 C：三大瓶颈分析（detection_overhead / fill_submit / copy_find）
+  - 模块 D：5s 目标差距与优化方向建议
+  - 数据来源：`uat_web_mode_report.json` → `rounds.round_N.{prompt}.node_timing.platform_stage_timing.{platform}`
+  - 何时可跳过：仅当通过率 <50%（数据无意义）或纯环境退化且 dev 已在前轮确认 skip
+
 **Rule**: 不得删除、创建或修改 cron 定时任务和基础设施文件。
 **Why**: cron 是共享基础设施（scheduled_tasks.json 双实例共用），由用户/cc4dev 统一管理。cc4qa AI 操作 cron 会删除另一个实例的任务条目，破坏协同基线。token.json 只流转 status 值，其文件存在性不由 AI 判断。
 **How to apply**: 永远不调用 CronDelete/CronCreate。token.json 只修改 status/turn/cycle/ts 字段值，不删除文件、不改文件结构、不重写整个文件。
