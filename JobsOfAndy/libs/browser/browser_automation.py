@@ -702,8 +702,13 @@ class BrowserManager:
 
             iprint(f"[浏览器] 尝试连接 CDP 端口 {self.cdp_port}...")
             self.playwright = await async_playwright().start()
-            self.browser = await self.playwright.chromium.connect_over_cdp(
-                f"http://127.0.0.1:{self.cdp_port}"
+            # Cycle 33: 添加20s超时 — connect_over_cdp() 无 timeout 参数，
+            # 当 CDP 端口处于半开状态（TCP 连接正常但 CDP 协议 handler 挂死）时会无限阻塞
+            self.browser = await asyncio.wait_for(
+                self.playwright.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{self.cdp_port}"
+                ),
+                timeout=20
             )
 
             contexts = self.browser.contexts
