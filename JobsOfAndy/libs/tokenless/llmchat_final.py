@@ -812,6 +812,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _is_km = 'kimi.com' in _url
     _is_qw = 'tongyi.aliyun.com' in _url
     _is_ds = 'deepseek.com' in _url  # Cycle 46: DS detection 专项修复（API hybrid 平台缩短噪声窗口）
+    _is_cd = 'claude.ai' in _url  # C57: CD 连续增量 DOM 更新豁免标记
 
     # ===== 关键修复：开始检测前先滚动到页面底部 =====
     # 后台窗口不会自动滚动，必须强制滚动确保能看到最新响应
@@ -1363,7 +1364,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             # 微小 DOM 更新 (<100 chars) → 更新检测时间但不过早判定稳定
             # C56: 必须更新 last_meaningful_change_time，否则 detection_overhead
             # 停留在 Phase 2 起始点→DB+108%/DS+29% 虚高
-            last_meaningful_change_time = time.time()
+            # C57: CD 分块刷新产生连续小增量 → 豁免 last_meaningful_change_time 更新
+            if not _is_cd:
+                last_meaningful_change_time = time.time()
             # C56: DOM替换场景（DB/QW）— 新元素内容 < 旧基线时
             # new_content_added 为负值→卡在噪音路径。抬起基线至当前内容
             if new_content_added < 0:
