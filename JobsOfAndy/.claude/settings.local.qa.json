@@ -9,7 +9,21 @@
       "Bash(findstr \"922[0-9]\")",
       "Read(//d//**)",
       "Bash(cd:*)",
-      "Bash(timeout 3 python scripts/windows_test_agent.py)"
+      "Bash(timeout 3 python scripts/windows_test_agent.py)",
+      "Bash(python scripts/build.py*)",
+      "Bash(python test/uat_playwright_test.py*)",
+      "Bash(rm *chrome_data* -rf)",
+      "Bash(rm *lockfile*)",
+      "Bash(kill -9 *)",
+      "Bash(taskkill /F /IM chrome.exe)",
+      "Bash(taskkill /F /PID *)",
+      "Write(**/.claude/sync/token.json)",
+      "Write(**/.claude/sync/communication.log)",
+      "Write(**/uat_web_mode_report.json)",
+      "Read(**/uat_web_mode_report.json)",
+      "Read(**/.claude/sync/token.json)",
+      "Read(**/.claude/sync/communication.log)",
+      "Read(**/main.log)"
     ]
   },
   "env": {
@@ -30,6 +44,10 @@
           {
             "type": "command",
             "command": "echo \"Claude Role: ${CLAUDE_ROLE:-not set}\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2 && echo \"Auto memory directory config: $(grep -o '\"autoMemoryDirectory\":\"[^\"]*' .claude/settings.local.json | cut -d'\"' -f4 2>/dev/null || echo 'not found')\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python .claude/sync/claude_ps.py 2>/dev/null || true"
           }
         ]
       }

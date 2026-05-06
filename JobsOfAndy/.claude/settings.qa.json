@@ -27,7 +27,11 @@
           },
           {
             "type": "command",
-            "command": "echo \"Claude Testing Instance (cc4qa) - Same environment as current instance\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2"
+            "command": "echo \"Claude Testing Instance (cc4qa)\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python .claude/sync/claude_ps.py 2>/dev/null || true"
           }
         ]
       }
