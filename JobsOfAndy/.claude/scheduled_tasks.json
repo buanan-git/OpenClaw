@@ -1,13 +1,15 @@
 {
   "tasks": [
     {
-      "id": "b7366df4",
-      "cron": "7,12,17,22,27,32,37,42,47,52,57 * * * *",
-      "prompt": "执行定时UAT巡检：运行 python D:\\OpenClaw\\JobsOfAndy\\.claude\\sync\\cron_uat_check.py",
-      "createdAt": 1777897653123,
+      "id": "bcd72561",
+      "cron": "*/5 * * * *",
+      "prompt": "运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check_signal.py 并根据输出信号处理。无论什么信号都输出一条简短监测状态。",
+      "createdAt": 1778040814603,
+      "lastFiredAt": 1778055012710,
       "recurring": true,
-      "createdBySessionId": "75d55d79-ceff-4dce-be9b-318a779e09c1",
-      "createdByPid": 4764
+      "createdBySessionId": "20c289c3-b705-4ff2-9837-5c14c8779cdb",
+      "createdByPid": 10772,
+      "createdByProcStart": "639136176352345170"
     }
   ]
 }

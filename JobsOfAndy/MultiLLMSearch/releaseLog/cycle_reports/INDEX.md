@@ -21,3 +21,62 @@
 | **21** | **2026-05-04** | **88.9% (24/27)** | **3/3** | CD dismiss sleep回退(0.3→0.5)+DB evaluate异常保护+GPT fallback保留 | CD 3/3恢复(基线8,935ms vs C20 23,096ms). DB 3/3零navigation崩溃(1例55s outlier). 环境恢复确认: KM 12,288→5,520ms(-55%), DS 5,132→4,056ms(-21%). 5-core基线8,742ms超越C19. GM 2xtimeout已知问题; QW 1xCOPY_FAILED新增. | **VERIFIED** — 两项修复有效, 环境恢复, 5-core超越C19 |
 | 22 | 2026-05-04 | **94.4% (17/18) [Stage D]** | 0/0 (skipped) | QW COPY_FAILED零复发; 4次运行全部done. CD基线+20.9%(环境, 非代码). KM travel_plan timeout(300s)新增. QW cloud_arch基线+65.9%(同prompt, 环境+长prompt影响). | **VERIFIED** — QW DOM文本提取回退有效, COPY_FAILED完全修复 |
 | **23** | **2026-05-04** | **100.0% (30/30)** | **0/0 (skipped)** | **首次完美全量回归100%**; GPT轮询↓727ms/QW条件sleep↓1,127ms/QW缓存↓421ms; 5-core调整基线~8,459ms; 3项优化功能全部无回归 | **VERIFIED** — 30/30完美, 3优化功能验证通过, C→E流水线恢复后100% |
+| **24** | **2026-05-04** | **85.2% (46/54)** | **skipped** | KM COPY_FAILED修复 10,882→4,612ms(↓57.6%); QW NOISE_STABLE 180→30短prompt detection退化(9,266→13,517ms +45.8%); 排除GM+CD后46/46=**100%** | **cycle+1** — QW detection短prompt退化修复 |
+| **25** | **2026-05-05** | **100.0% (3/3)**[C] | **skipped** | QW answerItem[-1]修复 detection 10,000→5,790ms(↓43%); **E阶段回退缺陷**: 子进程失败静默读取C数据, E无有效数据 | **cycle+1** — E阶段回退修复 + QW残留排查 |
+| **26** | **2026-05-05** | **—** | **—** | QW短prompt检测三项优化: content-stops-growing放宽+测量计时修正; C阶段多次失败 | **cycle+1** |
+| **27** | **2026-05-05** | **83.3% (25/30)** | **skipped** | QW content-stops-growing再放宽: detection 10s→~1s(↓83%); E阶段5项新增失败 | **cycle+1** |
+| **28** | **2026-05-05** | **—** | **—** | 🏆 **GPT _skip_pre_submit里程碑**: fill_submit ~9.5s→~1.5s(↓84%); QW detection ~8s→~3s | **cycle+1** |
+| **29-31** | **2026-05-05** | **—** | **—** | C阶段修复迭代: ClipboardLock超时缩减+持续微调; Cycle 31 C阶段failed | **cycle+1** |
+| **32** | **2026-05-05** | **—** | **—** | 三项C阶段烟雾测试修复: ClipboardLock超时缩减+QW容器文本DOM回退(最后独立git提交) | **cycle+1** |
+| **33-35** | **2026-05-05** | **—** | **—** | 参数微调(无git提交): DB衰减0.9→0.7/QW DOM timeout 300→150ms/GPT scroll sleep缩短 | **cycle+1** |
+| **36** | **2026-05-05** | **—** | **—** | C阶段failed×2(GPT+QW+KM × ai_intro); 持续微调中 | **cycle+1** |
+| **37** | **2026-05-05** | **❌C failed** | **—** | C阶段5平台(DS+GPT+DB+QW+KM)同时测试失败，超常规范围 | **cycle+1** |
+| **38** | **2026-05-05** | **100.0% (30/30)** | **skipped** | 持续微调后全回归: C通过→E 30/30; 但仅5平台(无CD/GM) | **cycle+1** |
+| **39** | **2026-05-05** | **100.0% (54/54)** | **skipped** | **首次全量回归54/54**; 三项优化有效; 基线: DS 4,702/KM 6,980/GPT 8,902/QW 16,190/DB 22,172 | **VERIFIED** |
+| **40** | **2026-05-05** | **66.7% (2/3)**[C] | **skipped** | **①移除DB增长率跟踪(+184%退化) ②MIN_NEW_CONTENT 100→30(+75%死循环)**; C: DB改善确认(22,172→11,635ms -48%), QW black_hole失败(22,625ms,双重bug) | **cycle+1** — 累积量→delta + QW增长率移除 |
+| **41** | **2026-05-05** | **98.1% (53/54)** | **skipped** | QW 13,514ms ✅(↓17%, 死循环消除), DB 17,265ms ✅(↓22%); DS 5,599ms/KM 8,068ms/GPT 10,843ms 环境退化(+16-22%) | **VERIFIED** — QW修复确认有效，但环境退化抵消了部分收益 |
+| **42** | **2026-05-05** | ⏳ **待测试** | ⏳ | **check_interval 0.3→0.2** — detection_overhead~33%降低对抗环境退化; 预期: DS~5,000/QW~11,800/DB~16,000/GPT~10,000/KM~7,300 | ⏳ 等待cc4qa执行C→E |
+| **43** | **2026-05-05** | **100.0% (54/54)** | **skipped ⚠️** | 回滚代码未实际部署（指纹未变，build被跳过），性能数据与C42完全一致；功能全通过但回滚效果未验证 | **cycle+1** — 强制触发打包后重新测试 |
+| **44** | **2026-05-05** | **C passed (1/3)**[C] | **skipped** | 🏆 **v3 令牌状态机全流程验证**: 4状态转换正常(code_ready→testing→test_done)，TIMEOUT检测正常，角色隔离运行正常；build成功，烟雾测试1/3执行（用户因网络环境差手动停止全量UAT） | **v3 VERIFIED** — 架构验证完成，进入v3协同时代 |
+| **45** | **2026-05-06** | **100.0% (54/54)** | **skipped** | **两项参数优化验证**: 54/54功能通过但有效基线严重退化**非代码原因**（DS+224%/QW+114%/GPT+52%退化幅度远超参数变动范围）。KM 8.6s/DS 18.2s/GPT 16.4s/QW 28.9s/CD 30.1s/GM 18.7s/DB 18.7s。Problem 1-3根因分析完成。有效基线距<5s目标仍远。 | **cycle+1** — 三项Cycle 46修复：①REFRESH_INTERVAL 300→600 ②DS detection专项修复 ③强制build触发 |
+| **46** | **2026-05-06** | **98.1% (53/54)** | **skipped** | DS优化验证不通过(+29.7%): stable_required=4(0.8s)对DS分段输出过短→虚假稳定判定→检测开销暴增(travel_plan 46,161ms)。KM 6,896ms(-19.9%)自然改善。DB×nlp_history input_not_found(DB自身问题)。**V3新规则**: 性能超历史最佳须git提交后再改代码 | **cycle+1** — DS stable_required 4→6 + NOISE_STABLE_SECS 5→30 |
+| **47** | **2026-05-06** | **100.0% (54/54)** | **skipped** | DS修复部分有效(+3.0% vs C46, +33.8% vs C45)：travel_plan detection 44,694ms显示1.2s窗口仍不足。CD改善(-24.2%)。KM 8.1s持续最佳。**DS长内容段间停顿超过1.2s，需更大稳定窗口** | **cycle+1** — DS stable_required 6→9(1.8s窗口) |
+| 48 | 2026-05-06 | **98.1% (53/54)** | **skipped** | DS修复部分有效(stable 6→9, 1.8s窗口): avg 22,293ms(-8.1% vs C47, +22.8% vs C45)。nlp_history detection -25%但travel_plan 46,459ms仍高。GPT 14,515ms(-11.7%)/CD 19,307ms(-35.9%)改善。DB 27,856ms(+48.7%)环境退化。7平台+1.6% vs C45 | **test_done** — DS改善但未回C45, 建议差异化stable_req策略 |
+| 49 | 2026-05-06 | **—** | **—** | DS差异化stable_req策略验证; 环境退化7p total ~140,000ms; DB×climate_change 112s离群值初现 | **cycle+1** — DS自适应阈值3000→2000 |
+| **50** | **2026-05-06** | **100.0% (54/54)** | **skipped** | DS自适应阈值3000→2000验证: travel_plan(3,105≥2000)触发2.4s→42,829ms(-16.7% vs C49)✅; nlp_history 16,517ms(-2.2%)微幅改善; 但climate_change detection 22.7s异常❌; DB×climate_change 112.6s离群值(8.1×正常值)❌; 7p total 174,842ms(-16.3% vs C49, +25.2% vs C45, +155.6% vs C19)环境持续退化 | **test_done** — 阈值下调部分有效,两项异常待调查 |
+| **51** | **2026-05-06** | **94.4% (51/54)** | **skipped** | GM 4项优化验证: detection_overhead -27.6% ✅; DB NOISE_STABLE 180→90改善无法确认; CD 3x copy error(非本轮, C52修复); KM 10,049ms最佳; 7p total 154,085ms(-11.9% vs C50) | **cycle+1** — CD ElementHandle悬空修复 |
+| **52** | **2026-05-06** | **98.1% (53/54)** | **skipped** | CD 复制按钮修复验证通过: 6/6 零 copy 错误 ✅; DB travel_plan timeout 1x(非本轮); DS 环境回归 18,513ms(-36%); KM 7,372ms 持续最佳; 7p total 143,012ms(-7.2% vs C51) 持续改善; **4cb9db7 已拆分**为 C52 修复(2df6189)+C33-51 累积(1c056f3)，提交纪律问题已修正 | **VERIFIED** — CD 修复有效，无副作用 |
+
+---
+
+## 项目上下文
+
+- **协同模式**: cc4dev(开发分析) → cc4qa(测试验证) 双实例协作，通过 `.claude/sync/` 状态文件通信
+- **测试范围**: 9平台(DS/KM/DB/QW/GPT/CD/GM/GLM/MIMO)，CD/GM 已解除流控排除（自 2026-05-06 起）
+- **核心prompt**: 6个(短: ai_intro/black_hole, 中: python_vs_java/climate_change, 长: nlp_history/travel_plan)
+- **有效基线公式**: `input_locate_ms + fill_submit_ms + detection_overhead_ms + copy_find_ms`（排除 LLM 响应时间 `wait_response_ms`）
+- **性能总目标**: 有效基线 **< 5s**（当前距离: DS~4.7s已达标，KM~7.0s/GPT~8.9s仍需改善，QW/DB曾高达16-22s）
+- **流水线**: A(静态验证) → B(diff分析) → C(烟雾测试) → E(全量回归)，自Cycle 23起取消D阶段
+- **[详细项目上下文 → memory/dev/project_dev_context.md](./project_dev_context.md)**
+
+## 关键经验教训
+
+| # | 教训 | 详情 |
+|---|------|------|
+| 1 | **DB增长率跟踪净负收益(+184%)** | Cycle 9引入→Cycle 40移除，Cycle 19(无): 7.8s ↔ Cycle 39(有): 22.2s。增长率衰减太慢(0.9/check)，长内容稳定计数持续被跳过。回退到纯stable_required=8(~2.4s)更有效 |
+| 2 | **MIN_NEW_CONTENT短prompt死循环(+75%)** | Cycle 28引入content trickle fix要求≥100chars重置稳定计数→短prompt(ai_intro 49chars)总响应<100chars，每次DOM flush只衰减1步形成无限循环。阈值设计要考虑最小prompt+最小增量边界 |
+| 3 | **Cycle 20 17项优化捆绑灾难(-71.8%)** | 17项优化捆绑提交导致通过率92.6%→71.8%，有效/无效混杂无法隔离验证。优化捆绑必须≤3项/cycle |
+| 4 | **GPT _skip_pre_submit 唯一无副作用成功(-39%)** | GPT检测到复制按钮后跳过DOM轮询。平台特定优化(非通用逻辑调整)更安全、效果更可预测 |
+| 5 | **环境因素可导致60-81%退化** | DS C19最佳2,947ms→C37最差4,949ms(+68%)。单轮数据不能做结论，需3+轮取中位数 |
+| 6 | **E阶段回退缺陷(静默假阳性)** | Cycle 25发现E阶段子进程失败时静默回退读取C阶段数据(仅3项)→误报为全量回归。修复后E阶段结果必须>3项才接受 |
+
+**详细经验教训 → [performance_optimization_lessons.md](./performance_optimization_lessons.md)**
+
+**逐平台稳定检测逻辑分析 → [stable_detection_platform_analysis.md](./stable_detection_platform_analysis.md)**（含 GM/DB/KM/QW/DS/GPT/CD 七平台检测策略、瓶颈与优化方向）
+
+## 备注
+
+- **Cycles 26-40 综合回顾报告**: 无独立分析报告的周期详见 [retrospective_cycle26to40.md](./retrospective_cycle26to40.md)，含15个周期的性能轨迹、关键优化里程碑（GPT _skip_pre_submit↓84%）、C阶段失败统计和关键经验教训。
+- **Cycles 1-6**: 独立开发阶段，无标准化报告格式，记录在 communication.log 中
+- **Cycles 7-14**: 格式标准化初期，包含完整独立报告
+- **Cycles 15-25**: 报告格式成熟期，每轮均有独立报告（cycle16、cycle24、cycle25 保留在 cycle_reports/）

@@ -12,7 +12,7 @@
   1. **A: 平台级 stable_required 差异化** — CD/GM=14, QW=10, DS/KM/GPT/DB=8
   2. **B: QW 内容增长追踪** — 同 DB 逻辑克隆，NOISE_STABLE_SECS 180s
   3. **C: CD 复制按钮优化** — C.1 isAtBottom 跳过冗余滚动 + C.2 选择器缓存
-- **注意**: 本报告中的 "Cycle 19" 对应 cc4dev 端 cycle_count=19（因 SyntaxError 修复后需递增 cycle 以触发 cc4qa 检测），cc4qa 端仍标记为 cycle_count=18（fix 验证）。为保持与 wsl_status.json / INDEX.md 一致，本文使用 Cycle 19 编号。
+- **注意**: 本报告中的 "Cycle 19" 对应 cc4dev 端 cycle_count=19（因 SyntaxError 修复后需递增 cycle 以触发 cc4qa 检测），cc4qa 端仍标记为 cycle_count=18（fix 验证）。为保持与 cc4dev_status.json / INDEX.md 一致，本文使用 Cycle 19 编号。
 
 ## 2. 功能验证
 
