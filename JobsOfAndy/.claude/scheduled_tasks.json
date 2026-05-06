@@ -5,7 +5,7 @@
       "cron": "*/5 * * * *",
       "prompt": "运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check_signal.py 并根据输出信号处理。无论什么信号都输出一条简短监测状态。",
       "createdAt": 1778040814603,
-      "lastFiredAt": 1778055012710,
+      "lastFiredAt": 1778062052960,
       "recurring": true,
       "createdBySessionId": "20c289c3-b705-4ff2-9837-5c14c8779cdb",
       "createdByPid": 10772,
