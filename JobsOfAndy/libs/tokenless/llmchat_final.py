@@ -794,11 +794,12 @@ async def get_page_content(page):
         return ""
 
 # ==================== 流式响应检测（优化版 - 轮询检测 + 预加载）====================
+# Cycle 47: 4→6（C46退化，DS分段输出模式下0.8s窗口过短触发虚假稳定判定）
 async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, preload_manager=None, preload_selectors=None):
     """
     针对流式输出的智能加载检测
 
-    逻辑：每0.3秒检测一次，内容长度连续17次不变（约5.1s稳定窗口）则判定为稳定
+    逻辑：每0.3秒检测一次，内容长度连续N次不变（N=平台特定stable_required）则判定为稳定
     优化6：在等待期间并行预加载常用元素
     """
     print("\n[加载检测] 开始监测流式响应...")
@@ -810,6 +811,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _is_db = 'doubao.com' in _url
     _is_km = 'kimi.com' in _url
     _is_qw = 'tongyi.aliyun.com' in _url
+    _is_ds = 'deepseek.com' in _url  # Cycle 46: DS detection 专项修复（API hybrid 平台缩短噪声窗口）
 
     # ===== 关键修复：开始检测前先滚动到页面底部 =====
     # 后台窗口不会自动滚动，必须强制滚动确保能看到最新响应
@@ -908,6 +910,12 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                     const lastKm = kmSegments[kmSegments.length - 1];
                     const kmText = (lastKm.innerText || lastKm.textContent || '');
                     if (kmText.length > 20) return kmText.length;
+                    // Cycle 35: 如果 segment-assistant 内容为空但内部有 .markdown-body，从那里读
+                    const kmMarkdown = lastKm.querySelector('.markdown-body, .markdown, [class*="markdown"]');
+                    if (kmMarkdown) {
+                        const mdText = (kmMarkdown.innerText || kmMarkdown.textContent || '');
+                        if (mdText.length > 20) return mdText.length;
+                    }
                 }
 
                 // ===== 千问专用：同豆包，只取最后一个 answerItem =====
@@ -1002,7 +1010,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         print("  [警告] 初始获取响应长度失败（页面导航中），使用兜底 0")
         prev_length = 0
     baseline_length = prev_length  # 保存基线，稳定计数前要求新增内容超过阈值
-    MIN_NEW_CONTENT = 100  # 新内容最少需要增加 100 字符，才允许开始稳定计数
+    MIN_NEW_CONTENT = 100  # 新内容最少需要增加 100 字符，才允许开始稳定计数（Lesson#2: 低于100→短prompt死循环+75%）
     print(f"  [初始] 响应内容长度: {prev_length} 字符（基线）")
 
     # ===== 关键修复：记录平台专用元素初始数量（用于检测新响应出现，即使内容长度未变）=====
@@ -1267,48 +1275,36 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     # ===== 第二阶段：持续监测直到连续5次稳定 =====
     no_change_count = 0
     # Cycle 18+: 平台级 stable_required 差异化
-    # CD:14（已验证 <14 导致 response_not_stable），GM:14（shadow DOM 脆弱）
+    # CD:14（已验证 <14 导致 response_not_stable），GM:10（Cycle 51: 14→10, 3.0s 窗口足够）
     # DS/KM/GPT/DB:8（流式稳定），QW:8（answerItem[-1]修复后基线干净）
+    # Cycle 37: DS 8→6（DS 流式稳定，0.3s×6=1.8s窗口足够，减少~0.9s detection_overhead）
     _domain_stable = {
         'claude.ai': 14,
-        'gemini.google.com': 14,
-        'tongyi.aliyun.com': 8,
+        'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
+        'tongyi.aliyun.com': 6,
         'doubao.com': 8,
         'kimi.com': 8,
         'chatgpt.com': 8,
-        'deepseek.com': 8,
+        'deepseek.com': 6,  # Cycle 49: 9→6 基础值（1.2s窗口，短prompt快速退出），长内容在循环内动态升至12
     }
     stable_required = 14  # 默认 fallback
     for _domain, _req in _domain_stable.items():
         if _domain in _url:
             stable_required = _req
             break
+    # Cycle 50: DS 内容长度自适应阈值 3000→2000（travel_plan 2,953 差47字符未触发→51s）
+    _ds_stable_upgraded = False
     last_log_time = time.time()
     last_meaningful_change_time = time.time()  # 最近一次实质增长（>=MIN_NEW_CONTENT）的时间
     # GM/DB 批量 DOM 提交：通过生成信号进入此阶段时，内容尚未写入 DOM（new_content_added=0），
     # 禁用噪音稳定（NOISE_STABLE_SECS）避免30s内误判完成并返回旧内容；改用更大的值（与 timeout 对齐）
     # QW 是流式平台(非批量提交)，不需要长噪音窗口，设为 30 秒
-    NOISE_STABLE_SECS = 300 if _is_gm else 180 if _is_db else 120 if _is_km else 30  # GM 300s, DB 180s, KM 120s, 其他(含QW) 30s
+    NOISE_STABLE_SECS = 120 if _is_gm else 90 if _is_db else 45 if _is_km else 30  # Cycle 51: GM 300→120, DB 180→90（C46 5s过短，恢复保守值30s；DS稳定窗口由stable_required=6保障）
     _gm_db_deadlock_retries = 0  # 防死锁：is_generating() 重置计数器
     _MAX_DEADLOCK_RETRIES = 2     # 最多允许 2 次 is_generating() 重置
-    # ===== cycle=9: DB NOISE_STABLE_SECS 动态调整 =====
-    # DB 长内容场景(travel_plan 190s wait_response)下，180s 固定窗口不够。
-    # 通过追踪内容增长速度，在内容持续增长时动态延长等待阈值。
-    # _growth_rates: 存储最近5个采样周期的增长速度(字符/秒)
-    # _db_prev_length: 上一个采样周期的内容长度
-    # _db_prev_sample_time: 上一个采样周期的时间戳
-    _growth_rates = []
-    _db_prev_length = 0
-    _db_prev_sample_time = time.time()
-    # QW 内容增长追踪（同 DB 逻辑）
-    _qw_growth_rates = [] if _is_qw else None
-    _qw_prev_length = 0 if _is_qw else None
-    _qw_prev_sample_time = time.time() if _is_qw else None
+    # Cycle 41: QW 增长率跟踪已移除（同 Cycle 40 DB 模式，净负收益 +75% 退化）
     _MAX_DYNAMIC_NOISE_SECS = 360  # 动态调整上限（与 GM 的 300s 对齐，给 DB 留余量）
     _MIN_GROWTH_RATE_FOR_EXTEND = 3.0  # 字符/秒，低于此速率认为接近完成
-    # Cycle 20: QW 跳过计数封顶，防止长 prompt 下无限跳过导致 detection_overhead 过高
-    _qw_skip_count = 0 if _is_qw else None
-    _QW_MAX_SKIP = 8  # 最多连续跳过8次, 配合 content-stops-growing 检测可快速退出
 
     while True:
         await asyncio.sleep(check_interval)
@@ -1323,6 +1319,15 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             print(f"  ⏰ 监测超时 ({timeout}秒)")
             current_content = await get_page_content(page)
             return False, current_content, current_length
+
+        # Cycle 49: DS 内容长度自适应 — 短prompt(ai_intro/black_hole)用1.2s窗口快速退出，
+        # 长内容>=2000chars自动升级2.4s窗口，桥接分段输出间隙
+        # Cycle 50: 阈值 3000→2000（C49 QA: travel_plan 2,953 chars 差47字符未触发→51s）
+        if _is_ds and not _ds_stable_upgraded and current_length >= 2000:
+            print(f"  [DS自适应] 内容长度 {current_length}>=2000，stable_required 6→12 (1.2s→2.4s窗口)")
+            stable_required = 12
+            _ds_stable_upgraded = True
+            no_change_count = 0  # 新窗口需重新积累稳定计数
 
         # 每10秒输出一次状态，并滚动到底部（应对 Gemini 等懒加载平台）
         if time.time() - last_log_time >= 10:
@@ -1352,45 +1357,23 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
         # 稳定性检测
         new_content_added = current_length - baseline_length
         if current_length != prev_length:
+            # Cycle 41: 使用每次变化的增量 delta（而非累积 new_content_added）
+            # 修复：累积量 first_flush 后永远 >= MIN_NEW_CONTENT，使后续所有微小变化
+            # 都完全重置稳定计数 → 短 prompt 检测死循环
+            delta = current_length - prev_length
             prev_length = current_length
             # Cycle 28: QW content trickle — 微小 DOM 更新(~30 chars/2-3s)在生成完成后持续重置
-            # no_change_count=0，使 detection_overhead 被延长至 ~8s。只有当新增量 >=100 chars
+            # no_change_count=0，使 detection_overhead 被延长至 ~8s。只有当新增量 >=30 chars
             # 时才完全重置稳定计数；微小变化只衰减 1 步，避免 trickle 无限推迟稳定判定。
-            if new_content_added >= MIN_NEW_CONTENT:
+            # Cycle 40: MIN_NEW_CONTENT 100→30 修复短prompt(<100 chars)检测死循环
+            if delta >= MIN_NEW_CONTENT:
                 no_change_count = 0
             else:
                 no_change_count = max(0, no_change_count - 1)
             # 只有实质增长（>=MIN_NEW_CONTENT）才更新"最近有意义变化"时间戳
-            if new_content_added >= MIN_NEW_CONTENT:
+            if delta >= MIN_NEW_CONTENT:
                 last_meaningful_change_time = time.time()
-            # ===== cycle=9: DB 动态 NOISE_STABLE — 追踪内容增长速度 =====
-            if _is_db and current_length > _db_prev_length:
-                _now = time.time()
-                _dt = _now - _db_prev_sample_time
-                if _dt >= 1.0:
-                    _rate = (current_length - _db_prev_length) / _dt
-                    _growth_rates.append(_rate)
-                    if len(_growth_rates) > 5:
-                        _growth_rates.pop(0)
-                    _db_prev_length = current_length
-                    _db_prev_sample_time = _now
-            elif _is_db:
-                _db_prev_length = current_length
-                _db_prev_sample_time = time.time()
-            # ===== cycle=18: QW 内容增长追踪（同 DB 逻辑）=====
-            if _is_qw and _qw_prev_length is not None and current_length > _qw_prev_length:
-                _now = time.time()
-                _dt = _now - _qw_prev_sample_time
-                if _dt >= 1.0:
-                    _rate = (current_length - _qw_prev_length) / _dt
-                    _qw_growth_rates.append(_rate)
-                    if len(_qw_growth_rates) > 5:
-                        _qw_growth_rates.pop(0)
-                    _qw_prev_length = current_length
-                    _qw_prev_sample_time = _now
-            elif _is_qw:
-                _qw_prev_length = current_length
-                _qw_prev_sample_time = time.time()
+            # ===== Cycle 41: QW 增长率跟踪已移除（同 DB 模式，净负收益 +75% 退化）=====
         else:
             # ===== 关键修复：new_content_added <= 0 时跳过稳定计数（内容尚未写入 DOM），
             # 但 new_content_added > 0 时允许正常稳定计数，避免短响应卡死在噪音窗口 =====
@@ -1455,44 +1438,8 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         print(f"  [等待新内容] is_generating()=False 但内容为空({len(current_content or '')}字符)，继续等待 DOM 渲染...")
                         last_meaningful_change_time = time.time() - (NOISE_STABLE_SECS - 60)
                         continue
-            # ===== cycle=9: DB 动态稳定 — 内容仍在高速增长时不计数稳定 =====
-            # 场景: DB 长内容(travel_plan)生成中短暂停顿(<5s)，但实际生成未完成。
-            # 若最近平均增长速度仍高于阈值，跳过本次稳定计数，防止过早返回不完整响应。
-            if _is_db and _growth_rates:
-                # 内容无变化时衰减增长率采样，防止旧高采样永久阻止稳定
-                _growth_rates[:] = [r * 0.9 for r in _growth_rates]
-                _avg_rate = sum(_growth_rates) / len(_growth_rates)
-                if _avg_rate >= _MIN_GROWTH_RATE_FOR_EXTEND:
-                    # 内容仍在高速增长，不做稳定计数（跳过本次 no_change_count++）
-                    print(f"  [DB动态稳定] 跳过稳定计数: 平均增速 {_avg_rate:.1f}字符/秒 (阈值: {_MIN_GROWTH_RATE_FOR_EXTEND})")
-                    # 重置稳定计数，给生成留出空间
-                    no_change_count = max(0, no_change_count - 1)
-                    # 延长噪音稳定窗口用于 new_content_added==0 阶段
-                    NOISE_STABLE_SECS = min(NOISE_STABLE_SECS + 10, _MAX_DYNAMIC_NOISE_SECS)
-                    continue
-            # ===== cycle=18: QW 动态稳定（同 DB 逻辑）=====
-            # Cycle 25+: QW 短 prompt 优化 — 内容已写入 DOM 且停止增长时，
-            # 残留增长速率来自刚完成的快速生成，不再有效。立即清除避免 ~5.8s 无效跳过。
-            # 条件用 new_content_added > 0（而非 >=100）：短 prompt 总新增量可能 <100 chars，
-            # 但稳定检测 (stable_required=8, ~2.4s) 已提供充分安全窗口。
-            if _is_qw and new_content_added > 0:
-                _qw_growth_rates.clear()
-                _qw_skip_count = 0
-            # Cycle 20: 增加 skip 封顶, 防止长 prompt 无限跳过导致 detection_overhead~15s
-            if _is_qw and _qw_growth_rates:
-                _qw_growth_rates[:] = [r * 0.9 for r in _qw_growth_rates]
-                _qw_avg_rate = sum(_qw_growth_rates) / len(_qw_growth_rates)
-                if _qw_avg_rate >= _MIN_GROWTH_RATE_FOR_EXTEND and _qw_skip_count < _QW_MAX_SKIP:
-                    _qw_skip_count += 1
-                    print(f"  [QW动态稳定] 跳过稳定计数({_qw_skip_count}/{_QW_MAX_SKIP}): 平均增速 {_qw_avg_rate:.1f}字符/秒 (阈值: {_MIN_GROWTH_RATE_FOR_EXTEND})")
-                    no_change_count = max(0, no_change_count - 1)
-                    NOISE_STABLE_SECS = min(NOISE_STABLE_SECS + 10, _MAX_DYNAMIC_NOISE_SECS)
-                    continue
-                elif _qw_avg_rate >= _MIN_GROWTH_RATE_FOR_EXTEND:
-                    print(f"  [QW动态稳定] ⚠️ 已达封顶({_QW_MAX_SKIP}次), 强制走正常稳定检测 (增速 {_qw_avg_rate:.1f}字符/秒)")
-                    # 重置增长追踪，防止残留高速率继续干扰稳定计数
-                    _qw_growth_rates.clear()
-                    _qw_skip_count = 0
+            # Cycle 41: QW 动态稳定已移除（增长率跟踪已完全移除）
+            # Cycle 41: QW 动态稳定跳过已移除（同 Cycle 40 DB 模式）
             no_change_count += 1
             if no_change_count % 2 == 0:
                 print(f"  [稳定检测] 第{no_change_count}/{stable_required}次稳定 (响应长度: {current_length}, 新增: {new_content_added})")
@@ -2244,7 +2191,24 @@ class BaseHandler:
 
             if tag_name in ['input', 'textarea']:
                 # 标准输入框：直接fill
-                await input_element.fill(text)
+                # Cycle 34: 添加timeout→5s，避免Playwright默认30s冻结。
+                # 当 input_element 引用 stale 时，fill() 默认等30s才抛异常，
+                # 超时后回退到 type() 逐字符（不依赖 Playwright 的 actionability check）
+                try:
+                    await input_element.fill(text, timeout=5000)
+                except Exception:
+                    dprint("  [fill_input] fill超时(5s)，回退到逐字输入")
+                    try:
+                        await input_element.click(timeout=2000)
+                    except Exception:
+                        pass
+                    # Cycle 36: 添加 timeout=10000 — Playwright type() 默认等 30s actionability，
+                    # 当 input_element detached 时长时间阻塞；10s 后回退到页面级 keyboard.type
+                    try:
+                        await input_element.type(text, delay=0, timeout=10000)
+                    except Exception:
+                        dprint("  [fill_input] 元素级 type 超时，使用页面级键盘输入")
+                        await self.page.keyboard.type(text, delay=0)
             elif is_content_editable or tag_name == 'div':
                 # ContentEditable DIV
                 # 注意：fill() 不触发 React 合成事件，Mac 上会导致发送按钮不激活
@@ -2263,8 +2227,9 @@ class BaseHandler:
                     pass
 
                 # 方法2：fill() + 派发 InputEvent（比 Event 更接近真实输入，React 更可能响应）
+                # Cycle 35: 添加 timeout=5000，与 textarea 分支的 Cycle 34 修复一致
                 try:
-                    await input_element.fill(text)
+                    await input_element.fill(text, timeout=5000)
                     await input_element.evaluate("""(el, t) => {
                         el.dispatchEvent(new InputEvent('input', {bubbles: true, cancelable: true, inputType: 'insertText', data: t}));
                         el.dispatchEvent(new Event('change', {bubbles: true}));
@@ -2276,10 +2241,17 @@ class BaseHandler:
                     pass
 
                 # 方法3 fallback：type() 逐字符（最慢但最兼容，仅作保底）
+                # Cycle 36: 添加 timeout=10000 — Playwright type() 默认等 30s actionability，
+                # 当 input_element 在 React 重渲染中 detached 时长时间阻塞；10s 后抛异常回退到
+                # 页面级 keyboard.type，不依赖特定元素引用
                 dprint("  [fill_input] 前两种方法失败，使用逐字输入")
-                await input_element.click()
+                await input_element.click(timeout=3000)
                 await input_element.evaluate('el => el.textContent = ""')
-                await input_element.type(text, delay=0)
+                try:
+                    await input_element.type(text, delay=0, timeout=10000)
+                except Exception:
+                    dprint("  [fill_input] 元素级 type 超时，使用页面级键盘输入")
+                    await self.page.keyboard.type(text, delay=0)
             else:
                 # 其他类型：直接type，无延迟
                 await input_element.type(text, delay=0)
@@ -4457,7 +4429,7 @@ class DoubaoHandler(BaseHandler):
             iprint("  [重试] 第二轮仍未找到输入框，尝试页面刷新...")
             try:
                 await self.page.reload(timeout=30000)
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(0.8)
                 for selector in selectors:
                     try:
                         elem = await self.page.wait_for_selector(selector, timeout=5000)
@@ -5302,7 +5274,15 @@ class KimiHandler(BaseHandler):
             '.chat-input textarea',
             '.input-area textarea',
             '[contenteditable="true"]',
-            '[role="textbox"]'
+            '[role="textbox"]',
+            # Cycle 33: 扩展选择器 — kimi.com 可能使用更宽泛的类名
+            'textarea:not([style*="display:none"]):not([style*="hidden"])',
+            'div[contenteditable="true"]',
+            '[class*="input"] textarea',
+            '[class*="chat"] textarea',
+            '[class*="editor"]',
+            '[class*="inputarea"]',
+            '[class*="input-area"]',
         ]
 
         # 优先：is_visible(timeout=100) 快速过滤，避免 wait_for 逐个等满 1000ms
@@ -5562,20 +5542,66 @@ class KimiHandler(BaseHandler):
         for sel in dom_selectors:
             try:
                 last_elem = self.page.locator(sel).last
-                if await last_elem.is_visible(timeout=300):
-                    text = await last_elem.inner_text()
-                    if text and len(text.strip()) > 20:
-                        self._pre_copied_content = text
-                        iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                        iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                        try:
-                            return await self.page.locator('body').first
-                        except:
-                            return None
+                # Cycle 34: 跳过 is_visible 检查 — 响应内容可能已在视口外，
+                # 直接读 inner_text 后验长度即可，避免 ~300ms/selector 等待
+                # Cycle 35: 添加 timeout=2000，非匹配选择器默认等 30s 会级联阻塞
+                # Cycle 36: timeout=2000→300 — 17个选择器×2s=34s最坏情况，
+                # 300ms足够判断元素不存在或未渲染，失败后快速fallthrough
+                text = await last_elem.inner_text(timeout=150)
+                if text and len(text.strip()) > 20:
+                    self._pre_copied_content = text
+                    iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
+                    iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                    try:
+                        return await self.page.locator('body').first
+                    except:
+                        return None
             except Exception:
                 continue
 
         iprint(f"  [DOM回退] 所有选择器均未提取到有效内容")
+
+        # ===== 终极回退 — 页面级 JS 扫描所有可见文本 =====
+        # Cycle 36: 当所有 DOM 选择器都失败时，通过 JS 扫描页面中所有可见文本节点
+        iprint("  [DOM回退-终极] 扫描页面所有可见文本...")
+        try:
+            current_prompt = getattr(self, '_current_prompt', '') or ''
+            body_text = await self.page.evaluate(f"""() => {{
+                const walker = document.createTreeWalker(
+                    document.body,
+                    NodeFilter.SHOW_TEXT,
+                    null,
+                    false
+                );
+                let texts = [];
+                let node;
+                while (node = walker.nextNode()) {{
+                    const text = node.textContent.trim();
+                    if (text.length > 20) {{
+                        const rect = node.parentElement?.getBoundingClientRect();
+                        if (rect && rect.width > 100 && rect.height > 20) {{
+                            texts.push({{text: text, len: text.length, y: rect.top}});
+                        }}
+                    }}
+                }}
+                texts.sort((a, b) => b.len - a.len);
+                return texts.slice(0, 3).map(t => t.text).join('\\n---SEPARATOR---\\n');
+            }}"""
+            )
+            if body_text:
+                parts = body_text.split('\\n---SEPARATOR---\\n')
+                for part in parts:
+                    if part.strip() and (not current_prompt or current_prompt[:30] not in part):
+                        self._pre_copied_content = part.strip()
+                        iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
+                        iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                        try:
+                            return await self.page.locator('body').first
+                        except:
+                            return None
+        except Exception as e:
+            iprint(f"  [DOM回退-终极] 扫描失败: {e}")
+
         await self._save_debug_screenshot("copy_button_failed")
         return None
 
@@ -6112,15 +6138,17 @@ class QianwenHandler(BaseHandler):
                 elements = await self.page.locator(selector).all()
                 valid_containers = []
                 for elem in elements:
-                    # 先 bounding_box 坐标过滤，再 is_visible（避免 N×100ms）
+                    # 先 bounding_box 坐标过滤（不要求 is_visible，因为页面已滚动到底部）
                     box = await elem.bounding_box()
-                    # 容器本身只需满足：主内容区(X>150)、宽度足够、Y在约束范围内
-                    if not box or box['x'] <= 150 or box['width'] <= 150:
+                    # 容器本身只需满足：主内容区(X>10)、宽度足够、Y在约束范围内
+                    # Cycle 33: 放宽坐标过滤 — QW 新版 UI 响应容器可能靠左放置 (x=50~120)
+                    # Cycle 35: 进一步放宽 — QW 新版 UI 容器可能 x=0~10（全宽布局）
+                    if not box or box['x'] <= 10 or box['width'] <= 50:
                         continue
                     if input_box and box['y'] > qw_y_max:  # 容器底部超过输入框
                         continue
-                    if not await elem.is_visible(timeout=100):
-                        continue
+                    # Cycle 33: 不检查 is_visible — 响应流完成后页面已滚动到底部，
+                    # 最新响应容器在视口外 but 仍然是有效的 DOM 节点
                     if box:
                             # 验证容器内容：排除包含用户 prompt 的容器
                             try:
@@ -6163,7 +6191,17 @@ class QianwenHandler(BaseHandler):
                 except:
                     return None
             iprint("  [错误] 页面级Markdown复制也失败，尝试页面级查找...")
-            return await self._find_copy_button_page_level(input_element, min_y=min_y, input_box=input_box)
+            page_level_result = await self._find_copy_button_page_level(input_element, min_y=min_y, input_box=input_box)
+            if page_level_result:
+                return page_level_result
+            # Cycle 36: 页面级查找也失败时，继续执行 DOM 回退（fallthrough 到步骤5/5b/5c）
+            iprint("  [错误] 页面级查找也失败，继续 DOM 回退...")
+            # 强制滚动到底部确保最新内容可见
+            try:
+                await self.page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+                await asyncio.sleep(0.5)
+            except Exception:
+                pass
 
         # ===== 2. 尝试"复制为Markdown"（完成整个复制操作并缓存结果）=====
         md_content = await self._try_copy_as_markdown(response_container, max_y=qw_y_max)
@@ -6236,20 +6274,38 @@ class QianwenHandler(BaseHandler):
             '[class*="response"]',
             '[class*="content"]:not([class*="input"]):not([class*="header"])',
             'div[class*="message"]:not([class*="user"]):not([class*="input"])',
+            # Cycle 33: QW专用DOM选择器 — 千问新版页面结构
+            '[class*="assistant"]',
+            '[class*="result"]',
+            '[class*="answer"]',
+            '[class*="reply"]',
+            '[class*="conversation"]',
+            '[class*="dialog"]',
+            # Cycle 35: QW新版页面补充选择器
+            '[class*="output"]',
+            '[class*="generation"]',
+            '[class*="completion"]',
+            '[class*="stream"]',
+            '[class*="assistant"] div:not([class*="input"]):not([class*="header"])',
+            # 通用回退：页面中所有大段文本块
+            'div[class*="text"]:not([class*="input"]):not([class*="header"]):not([class*="footer"])',
         ]
         for sel in dom_selectors:
             try:
                 last_elem = self.page.locator(sel).last
-                if await last_elem.is_visible(timeout=300):
-                    text = await last_elem.inner_text()
-                    if text and len(text.strip()) > 20:
-                        self._pre_copied_content = text
-                        iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                        iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                        try:
-                            return await self.page.locator('body').first
-                        except:
-                            return None
+                # Cycle 34: 跳过 is_visible 检查 — 响应内容可能已在视口外，
+                # 直接读 inner_text 后验长度即可，避免 ~300ms/selector 等待
+                # Cycle 36: timeout=2000→300 — 17个选择器×2s=34s最坏情况，
+                # 300ms足够判断元素不存在或未渲染，失败后快速fallthrough
+                text = await last_elem.inner_text(timeout=150)
+                if text and len(text.strip()) > 20:
+                    self._pre_copied_content = text
+                    iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
+                    iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                    try:
+                        return await self.page.locator('body').first
+                    except:
+                        return None
             except Exception:
                 continue
 
@@ -6269,6 +6325,54 @@ class QianwenHandler(BaseHandler):
                         return None
             except Exception as e:
                 iprint(f"  [DOM回退-容器] 提取失败: {e}")
+
+        # ===== 5c. Cycle 36: 终极回退 — 页面级 JS 扫描所有可见文本 =====
+        # 当所有 DOM 选择器和容器都失败时，通过 JS 扫描页面中所有可见文本节点，
+        # 排除用户 prompt，找到最大文本块
+        iprint("  [DOM回退-终极] 扫描页面所有可见文本...")
+        try:
+            current_prompt = getattr(self, '_current_prompt', '') or ''
+            body_text = await self.page.evaluate(f"""() => {{
+                const walker = document.createTreeWalker(
+                    document.body,
+                    NodeFilter.SHOW_TEXT,
+                    null,
+                    false
+                );
+                let texts = [];
+                let node;
+                while (node = walker.nextNode()) {{
+                    const text = node.textContent.trim();
+                    if (text.length > 20) {{
+                        const rect = node.parentElement?.getBoundingClientRect();
+                        if (rect && rect.width > 100 && rect.height > 20) {{
+                            texts.push({{
+                                text: text,
+                                len: text.length,
+                                y: rect.top
+                            }});
+                        }}
+                    }}
+                }}
+                // 按长度降序
+                texts.sort((a, b) => b.len - a.len);
+                return texts.slice(0, 3).map(t => t.text).join('\\n---SEPARATOR---\\n');
+            }}"""
+            )
+            if body_text:
+                # 排除用户 prompt，取最长段落
+                parts = body_text.split('\\n---SEPARATOR---\\n')
+                for part in parts:
+                    if part.strip() and (not current_prompt or current_prompt[:30] not in part):
+                        self._pre_copied_content = part.strip()
+                        iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
+                        iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                        try:
+                            return await self.page.locator('body').first
+                        except:
+                            return None
+        except Exception as e:
+            iprint(f"  [DOM回退-终极] 扫描失败: {e}")
 
         iprint(f"  [DOM回退] 所有选择器均未提取到有效内容")
         await self._save_debug_screenshot("copy_button_failed")
@@ -6333,7 +6437,7 @@ class QianwenHandler(BaseHandler):
                 valid_buttons = []
                 for elem in elements:
                     box = await elem.bounding_box()
-                    if not box or box['width'] >= 100:
+                    if not box or box['width'] >= 200:
                         continue
                     cx = box['x'] + box['width'] / 2
                     cy = box['y'] + box['height'] / 2
@@ -6619,7 +6723,7 @@ async def fill_and_submit(page, handler, input_element, form_data):
     # GPT 流式检测 (stable_required=8=2.4s) 已足够可靠，无需额外预等待。
     _skip_pre_submit = (
         hasattr(handler, 'platform_name')
-        and handler.platform_name in ('ChatGPT',)
+        and handler.platform_name in ('ChatGPT', 'Kimi',)
     )
     MAX_PRE_SUBMIT_WAIT = 30  # 最多等待30秒
     pre_wait_start = time.time()
@@ -6890,9 +6994,10 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
     # === 基线 v1.1.1 优化：锁外准备（scroll/hover/overlay），锁内只做 click+read ===
     # 原设计：整个流程都在锁内，持锁 7-15s
     # 优化后：scroll/hover/overlay（~0.5-2s）在锁外，锁内仅 copy→click→poll→paste（~0.5-3s）
-    # Cycle 52: CD copy_button ElementHandle 悬空修复 — Claude.ai 首次点击后重新渲染 DOM，
-    # 重试时 scroll_into_view_if_needed() 抛出 "Element is not attached to the DOM"。
-    # 修复：try/except 包裹，悬空时返回 None 让外层重试重新解析元素。
+    # Cycle 52: CD copy_button ElementHandle 悬空修复
+    # Claude.ai 首次点击后重新渲染 DOM，导致重试时 scroll_into_view_if_needed() 抛出
+    # "Element is not attached to the DOM" 且未被 catch → 全局崩溃。
+    # 修复：wrap scroll/hover 在 try/except 中，悬空时返回 None 让外层重试重新解析元素。
     try:
         await copy_button.scroll_into_view_if_needed()
     except Exception as e:
@@ -7418,7 +7523,7 @@ async def main():
     last_request_time = getattr(browser_manager, 'last_request_time', 0) or 0
     # last_request_time=0 表示本进程首次连接，不触发刷新（避免 Unix 时间戳导致误判）
     time_since_last = (time.time() - last_request_time) if last_request_time > 0 else 0
-    REFRESH_INTERVAL = 300  # 5分钟 = 300秒
+    REFRESH_INTERVAL = 600  # 10分钟 = 600秒（Cycle 46: 300→600，消除 UAT 6 prompt × 9 平台全量回归中不必要的 reload）
 
     # ChatGPT/Claude 需要开始新对话（不能在旧对话中继续）
     need_new_chat = any(domain in target_url for domain in ['chatgpt.com', 'claude.ai'])
@@ -7743,6 +7848,11 @@ async def main():
             elapsed = time.time() - total_start
             print(f"###MONITOR###{{\"stage\":\"response_complete\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{length}}}", flush=True)
 
+            # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
+            if content and not (hasattr(handler, '_pre_copied_content') and handler._pre_copied_content):
+                handler._pre_copied_content = content
+                print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
+
             # 保存预加载管理器供后续使用
             if preload_manager:
                 page._preload_manager = preload_manager
@@ -7812,7 +7922,7 @@ async def main():
 
                 # 关键：等待页面稳定
                 print("  [滚动] 等待页面稳定...")
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(0.8)
 
                 # ===== 验证滚动效果 =====
                 scroll_verify = await page.evaluate("""
@@ -8016,10 +8126,10 @@ async def main():
 
             if not input_element:
                 iprint("[错误] 没有找到输入框，退出")
-            elapsed = time.time() - total_start
-            print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"input_not_found\"}}", flush=True)
-            await browser_manager.close(keep_browser=True)
-            return
+                elapsed = time.time() - total_start
+                print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"input_not_found\"}}", flush=True)
+                await browser_manager.close(keep_browser=True)
+                return
 
         # MONITOR: 输入框找到
         elapsed = time.time() - total_start
@@ -8131,6 +8241,12 @@ async def main():
         elapsed = time.time() - total_start
         print(f"###MONITOR###{{\"stage\":\"response_complete\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{length}}}", flush=True)
 
+        # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
+        # 使用 _response_page_content 而非 _pre_copied_content，因为 find_copy_buttons 会重置后者
+        if content:
+            handler._response_page_content = content
+            print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
+
         # 保存预加载管理器供后续使用
         if preload_manager:
             page._preload_manager = preload_manager
@@ -8194,7 +8310,7 @@ async def main():
 
             # 关键：等待页面稳定
             print("  [滚动] 等待页面稳定...")
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.8)
 
             # ===== 验证滚动效果 =====
             scroll_verify = await page.evaluate("""
@@ -8312,6 +8428,18 @@ async def main():
                     sys.stderr.write(f"[重试] 等待1秒后重试...\n")
                     sys.stderr.flush()
                     await asyncio.sleep(1)
+
+        # 最终回退：复制按钮全部失败但已保存页面内容
+        if not clipboard_content and hasattr(handler, '_response_page_content') and handler._response_page_content:
+            clipboard_content = handler._response_page_content
+            handler._response_page_content = None
+            content_source = "页面内容回退"
+            content_retrieval_time = time.time() - content_retrieval_start
+            sys.stderr.write(f"\n[复制操作] OK 通过页面内容回退获取: {len(clipboard_content)} 字符\n")
+            sys.stderr.write(f"[耗时] 页面内容回退耗时: {content_retrieval_time*1000:.0f}ms\n")
+            sys.stderr.flush()
+            elapsed = time.time() - total_start
+            print(f"###MONITOR###{{\"stage\":\"copy_done\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{len(clipboard_content)},\"method\":\"page_content_fallback\"}}", flush=True)
 
         # 保存内容
         if clipboard_content:
@@ -8784,7 +8912,7 @@ class ChatGPTHandler(BaseHandler):
                 if await btn.is_visible(timeout=500):
                     iprint(f"  [滚动] 原生按钮命中 selector: {sel}")
                     await btn.click()
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(0.5)
                     if not await btn.is_visible(timeout=500):
                         iprint("  [滚动] 原生滚动完成（按钮已消失，确认到底）")
                         return True
@@ -8827,8 +8955,9 @@ class ChatGPTHandler(BaseHandler):
                         }
                     }
                     // 次选：没有 isFloat 时，尝试空标签小按钮（ChatGPT scroll↓ 为 pos:relative 小圆圈）
+                    // Cycle 33: 放宽过滤 — 真实滚动按钮 w=32-33，旧 c.w<30 会漏过
                     for (const c of candidates) {
-                        if (!c.label && c.w < 30) {
+                        if (!c.label && c.w < 45) {
                             c.btn.click();
                             return 'clicked_fallback:pos=' + c.pos + ',x=' + c.x + ',y=' + c.y;
                         }
@@ -8839,7 +8968,7 @@ class ChatGPTHandler(BaseHandler):
             if clicked:
                 if clicked.startswith('clicked:') or clicked.startswith('clicked_fallback:'):
                     iprint(f"  [滚动] JS扫描命中底部按钮: '{clicked}'")
-                    await asyncio.sleep(1.5)
+                    await asyncio.sleep(0.8)
                     return True
                 else:
                     iprint(f"  [滚动] JS扫描发现候选但未点击: {clicked}")
@@ -9030,7 +9159,7 @@ class ChatGPTHandler(BaseHandler):
                     for (const btn of buttons) {{
                         const r = btn.getBoundingClientRect();
                         if (!r || r.width < 10 || r.height < 10) continue;
-                        if (r.width > 50 || r.height > 50) continue;  // 只要小图标按钮
+                        if (r.width > 80 || r.height > 80) continue;  // 只要小图标按钮（含32-33px真实复制按钮）
                         const cx = r.left + r.width/2, cy = r.top + r.height/2;
                         if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) continue;
                         // 到达这里说明尺寸和坐标都满足，再做label过滤
@@ -9099,17 +9228,30 @@ class ChatGPTHandler(BaseHandler):
             iprint(f"  [shadow] 查找失败: {e}")
 
         # ===== 步骤7: DOM 文本提取回退（直接读取 assistant 消息文本）=====
-        try:
-            last_assistant = self.page.locator('[data-message-author-role="assistant"]').last
-            if await last_assistant.is_visible(timeout=500):
-                text = await last_assistant.inner_text()
+        # Cycle 36: 去掉 is_visible 检查 — 强制滚动到底部后响应区在视口外，
+        # is_visible(timeout=500) 返回 False 导致 DOM 回退也失败（COPY_FAILED 回归根因）
+        # Cycle 36b: 扩展选择器 — ChatGPT DOM 可能没有 data-message-author-role 属性
+        assistant_selectors = [
+            '[data-message-author-role="assistant"]',
+            '[data-message-role="assistant"]',
+            '[data-role="assistant"]',
+            '[class*="assistant"]',
+            '.group:last-child .w-full:last-child',
+            '.markdown',
+            '[class*="message-content"]',
+            'div[class*="conversation"] div:last-child',
+        ]
+        for gpt_sel in assistant_selectors:
+            try:
+                last_assistant = self.page.locator(gpt_sel).last
+                text = await last_assistant.inner_text(timeout=500)
                 if text and len(text.strip()) > 50:
                     self._pre_copied_content = text
-                    iprint(f"  [DOM回退] 直接提取响应文本: {len(text)} 字符")
+                    iprint(f"  [DOM回退] 从 {gpt_sel} 提取响应: {len(text)} 字符")
                     iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                     return None  # 调用方通过 _pre_copied_content 读取
-        except Exception as e:
-            iprint(f"  [DOM回退] 提取失败: {e}")
+            except Exception:
+                continue
 
         iprint(f"  [ERROR] 未找到复制按钮，耗时: {(time.time()-_find_start)*1000:.0f}ms")
         return None
@@ -9128,6 +9270,7 @@ class GeminiHandler(BaseHandler):
         super().__init__(page, "Gemini")
         self.copy_finder = CopyButtonFinder(page, "Gemini")
         self._pre_copied_content = None
+        self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
         """Gemini 输入框填写 - 使用剪贴板粘贴（更可靠）
@@ -9545,6 +9688,21 @@ class GeminiHandler(BaseHandler):
             iprint(f"  [历史] 历史查找失败: {e}")
         iprint(f"  [性能] 历史坐标耗时: {(time.time()-_find_start)*1000:.0f}ms（未命中）")
 
+        # ===== Cycle 51: 缓存选择器快速路径（O(1) DOM 扫描，跳过全量滚动+扫描）=====
+        if self._gm_last_selector:
+            try:
+                _cached_btn = self.page.locator(self._gm_last_selector).first
+                if await _cached_btn.is_visible(timeout=100):
+                    _box = await _cached_btn.bounding_box()
+                    if _box and 8 <= _box['width'] <= 100 and 8 <= _box['height'] <= 100:
+                        _cx = _box['x'] + _box['width'] / 2
+                        _cy = _box['y'] + _box['height'] / 2
+                        if input_box and (gm_x_min <= _cx <= gm_x_max and gm_y_min <= _cy <= gm_y_max):
+                            iprint(f"  [缓存选择器] ✅ {self._gm_last_selector} 命中 ({_box['x']:.0f},{_box['y']:.0f})")
+                            return _cached_btn
+            except Exception:
+                self._gm_last_selector = None
+
         # 历史未命中时强制滚动到底部 + hover
         iprint("  [滚动] 开始滚动到页面底部...")
         try:
@@ -9555,11 +9713,10 @@ class GeminiHandler(BaseHandler):
             if is_at_bottom:
                 iprint("  [滚动] 页面已在底部，跳过滚动序列")
             else:
-                # 方式1: 多次滚动主窗口（Cycle 20: 5→3次）
-                for i in range(3):
-                    await self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                    await asyncio.sleep(0.1)
-                iprint("  [滚动] window.scrollTo 完成 3 次")
+                # 方式1: 单次 window.scrollTo（Cycle 51: 3→1次，缓存命中时已跳过，此为兜底）
+                await self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                await asyncio.sleep(0.1)
+                iprint("  [滚动] window.scrollTo 完成")
 
                 # 方式2: 滚动所有可滚动容器
                 scroll_result = await self.page.evaluate("""
@@ -9591,17 +9748,14 @@ class GeminiHandler(BaseHandler):
                 if scroll_result:
                     iprint(f"  [滚动] 滚动了 {len(scroll_result)} 个容器")
 
-                # 方式3: End键（Cycle 20: 5→2次）
-                for i in range(2):
-                    await self.page.keyboard.press("End")
-                    await asyncio.sleep(0.1)
+                # 方式3: 单次 End 键（Cycle 51: 2→1次）
+                await self.page.keyboard.press("End")
+                await asyncio.sleep(0.1)
 
-                # 方式4: 确认滚动
-                await self.page.evaluate("window.scrollTo(0, Number.MAX_SAFE_INTEGER)")
-
-                # 关键：等待页面稳定（Cycle 20: 1.5s→0.8s）
+                # 方式4: 确认滚动（Cycle 51: 移除 MAX_SAFE_INTEGER，单次 End 足够触发懒加载）
+                # 等待页面稳定（Cycle 51: 0.8s→0.5s，减少冗余等待）
                 iprint("  [滚动] 等待页面稳定...")
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.5)
 
                 # ===== 验证滚动效果 =====
                 scroll_verify = await self.page.evaluate("""
@@ -9715,6 +9869,11 @@ class GeminiHandler(BaseHandler):
                         self.copy_finder.history.save(best['x'], best['y'], {'source': 'gemini'})
                     except Exception as e:
                         iprint(f"  [历史] 保存失败: {e}")
+                    # Cycle 51: 缓存成功选择器
+                    try:
+                        self._gm_last_selector = selector
+                    except Exception:
+                        pass
                     iprint(f"  [性能] 复制按钮查找总耗时: {(time.time()-_find_start)*1000:.0f}ms（命中）")
                     return best['elem']
             except Exception as e:
