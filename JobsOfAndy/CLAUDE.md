@@ -198,30 +198,30 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 
 #### 平台排除/包含规则
 
-- **CD**: **流控排除** — 平台流控中，不计入统计数据，不等待超时（自 2026-05-04 起）
-- **GM**: **流控排除** — 平台流控中，不计入统计数据，不等待超时（自 2026-05-04 起）
 - **QW**: CDP端口问题修复后纳入（持续监控）
-- 规则配置在 `windows_status.json` 的 `user_instructions.excluded_platforms` 中
+- 规则配置在 `token.json` → `status == "testing"` 时 cc4qa AI 自主读取 `communication.log` 中的 `test_mode` 和 `excluded_platforms` 信息
+
+注意：CD、GM 平台侧已恢复，自 2026-05-06 起解除流控排除，纳入测试和统计。
 
 ---
 
-### 自动模式切换机制
+### 自动模式切换机制（v3 AI 驱动）
 
-`cron_uat_check.py` 在检测到新 cycle 时，读取 `wsl_status.json` 的 `cycle_type` 字段自动决策：
+cc4dev 在 communication.log 中通过 `test_mode` 字段告知 cc4qa 测试意图：
 
 ```json
-// wsl_status.json
-{
-  "cycle_type": "fix",     // "fix"=功能性修复模式, "normal"=正常模式
-  "task_status": "code_ready",
-  "cycle_count": 15,
-  ...
-}
+{"ts":"15:00","from":"dev","event":"code_ready","cycle":44,
+ "test_mode":"fix",   // "fix"=功能性修复模式, "normal"=正常模式
+ "focus":"优化描述",
+ "changes":[...],
+ "risk":"中"}
 ```
 
-- cc4dev 在提交 `code_ready` 时设置 `cycle_type` 字段
-- cc4qa 读取后自动选对应的超时策略，无需手动干预
-- 当 `cycle_type` 缺失时默认使用 fix 模式（向后兼容）
+- cc4dev 在更新 token.json 为 code_ready **前**追加 communication.log（含 test_mode）
+- cc4qa AI 读取 communication.log 后自主决策测试策略
+- `fix` 模式：smoke test 严格判定，全量回归重点关注回归项
+- `normal` 模式：smoke test 正常通过即可，全量回归重点关注改善项
+- 两种模式使用统一的 AI 自主动态超时判定
 
 ### 有效基线定义（性能测量核心指标）
 
@@ -237,7 +237,14 @@ pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --tr
 
 **排除项**：`wait_response_ms`（LLM 平台实际响应时间）— 受 prompt 长短和平台性能影响，不能反映工具自身效率。
 
-**性能优化目标**：在功能稳定基础上，有效基线提升 20%。
+**性能优化目标**：在功能稳定基础上，有效基线总计 < 5s（不依赖平台，依赖代码优化达成）：
+
+| 阶段 | 包含字段 | 耗时目标 |
+|------|---------|---------|
+| **第1段: 输入提交** | `input_locate_ms` + `fill_submit_ms` | **< 2s** |
+| **第2段: 检测判定** | `detection_overhead_ms` | **< 1s** |
+| **第3段: 复制操作** | `copy_find_ms` | **< 2s** |
+| **总计（有效基线）** | 3 段之和 | **< 5s** |
 
 **数据位置**：`uat_web_mode_report.json` → `summary.effective_baselines.{platform}.avg_ms`（跨轮次平均值），每轮原始值在 `rounds.{round}.{prompt}.effective_baselines.{platform}`。
 
@@ -259,8 +266,8 @@ python test/uat_playwright_test.py --skip-aggregation
 
 **聚合分析（Step 9: aggregation_done）** 经过多周期验证已稳定（最近周期 3/3 全部成功），后续 UAT 测试默认跳过聚合等待：
 
-- **自动跳过**：`cron_uat_check.py` 默认传递 `--skip-aggregation`
-- **强制验证**：cc4dev 在 `wsl_status.json` 的 `shared_data` 中设 `require_agg_test: true` 可强制执行聚合验证
+- **自动跳过**：cc4qa AI 默认传递 `--skip-aggregation`
+- **强制验证**：cc4dev 在 communication.log 中注明 `require_agg_test: true` 可强制执行聚合验证
 - **手动测试**：加 `--skip-aggregation` 参数跳过聚合等待；不加则正常执行聚合
 - **状态标记**：跳过后报告中聚合状态为 `"skipped"`，不计入通过/失败统计
 
@@ -325,7 +332,7 @@ For knowledge库 operations:
 
 #### Multi-Claude Instance Coordination
 - **cc4dev-cc4qa collaboration**: Two Windows Claude instances (cc4dev for development/analysis, cc4qa for testing) work in tandem
-- **Status synchronization**: Use `.claude/sync/windows_status.json` and `wsl_status.json` for state tracking
+- **Status synchronization**: Use `token.json` (4-state machine) for turn-based coordination, `communication.log` for context sharing
 - **Iterative workflow**: Code → Test → Analyze → Fix cycle with clear handoffs
 
 #### Token Limit Management
@@ -389,74 +396,118 @@ python 工时填报自动脚本.py
 4. Zip release directory: `release/{ProjectName}_v{VERSION}_{platform}/`
 5. Update documentation if needed
 
-## Claude实例协作系统
+## Claude实例协作系统（v3 — 令牌状态机 + AI 驱动）
 
 ### 概述
-本项目实现了两个Windows Claude实例（cc4dev + cc4qa）间的协同开发测试流程，通过文件系统进行状态同步和任务协调。cc4dev 替代了原 WSL cc4feishu 的职责。
+本项目通过**令牌状态机**协调两个 Windows Claude 实例（cc4dev 开发分析 + cc4qa 测试分析）的协同工作。v3 架构核心变更：AI 承担测试执行与分析，cron 回归纯机械调度。
 
-### 通信协议
-- **共享目录**: `D:\OpenClaw\JobsOfAndy\.claude\sync\`
-- **状态文件**: 
-  - `windows_status.json` - Windows测试代理(cc4qa)状态
-  - `wsl_status.json` - 开发代理(cc4dev)状态（保留旧文件名兼容 cron_uat_check.py）
-- **工作流程**: 
-  1. cc4dev开发完成 → 更新`wsl_status.json`为`code_ready`
-  2. cc4qa检测到状态 → 执行打包测试
-  3. cc4qa测试完成 → 更新`windows_status.json`为`test_completed`
-  4. cc4dev分析结果 → 修复代码 → 循环迭代
+### 架构文件
+- `token.json` — 唯一状态文件，4 种状态，单一决策源
+- `check_signal.py` — ~40 行轻量检测脚本，仅输出信号（TRIGGER/TIMEOUT/DONE/SKIP）
+- `communication.log` — 追加日志，承载所有上下文（dev 提交说明+qa 分析报告）
+- `.claude/sync/coordination_v3.md` — 完整架构文档
 
-### Token限制管理
-由于Claude API输入限制为97280 tokens，实现了完整的检测和分段系统：
+### 状态机：4 种状态
 
-#### 核心工具
-- **token_segmenter.py** (`MultiLLMSearch/scripts/`): 智能token估算和分段，支持中文优化估算
-- **claude_token_hook.py**: UserPromptSubmit hook，提供实时token检查和分段警告
-- **claude_token_safe_sender.py**: 安全API发送器，自动处理长文本分段
-- **context_optimization_guide.md**: 上下文优化完整策略
+| 状态 | turn | 含义 | 谁可以进入 |
+|------|------|------|-----------|
+| `working` | dev | dev 正在开发/分析中 | dev |
+| `code_ready` | qa | dev 已完成，qa 可以开始测试 | dev（提交给 qa） |
+| `testing` | qa | qa 正在执行测试流水线 | qa（立即锁状态，防重入） |
+| `test_done` | dev | qa 已完成测试分析，dev 可以查阅 | qa（交回给 dev） |
 
-#### 安全参数
-- **最大API限制**: 97280 tokens
-- **安全边界**: 0.85 (82688 tokens)
-- **每段最大tokens**: 80000 tokens
-- **段间重叠**: 500 tokens (保持连贯性)
+### 工作流程
+1. **cc4dev** 完成开发 → 追加 communication.log（含 `test_mode: fix/normal`）→ 更新 token 为 `code_ready`
+2. **cc4qa** cron 检测到 TRIGGER → 锁 token 为 `testing` → build → smoke test → 全量 UAT → AI 分析报告 → 追加 communication.log → 更新 token 为 `test_done`
+3. **cc4dev** cron 检测到 DONE → 查阅 communication.log → 决策下一轮方向
 
-#### 使用示例
-```python
-# 检查是否需要分段
-from scripts.token_segmenter import TokenSegmenter
-needs_segment, estimated, safe_limit = TokenSegmenter.needs_segmentation(text, "claude-opus-4-6")
+### 关键设计原则
+1. **极简状态机** — 4 个状态，单一 token 文件，无歧义
+2. **角色分离** — dev=开发分析，qa=测试策略与分析，视角互补
+3. **AI 做决策** — 异常处理、结果分析由 AI 判断，不依赖脚本状态机
+4. **cron 纯机械** — 只做定时检测+通知，不管理子进程生命周期
+5. **日志丰富，状态精简** — communication.log 承载上下文，token.json 只做决策
+6. **修改治理** — 核心状态机和设计原则的修改须全局交叉验证，至少 2 次用户显式确认方可执行
 
-# 安全发送API请求
-from claude_token_safe_sender import safe_send_to_claude
-result = safe_send_to_claude(text, api_endpoint, api_key, model_name)
-```
+### 共享目录
+- `.claude/sync/` — 状态文件和通信日志
+- `.claude/scheduled_tasks.json` — 两个实例共享，各自 cron 通过 `CLAUDE_ROLE` 环境变量自识别
+- `.claude/sync/archive/v2.5/` — 旧架构备份文件
 
-#### 优化原则
-1. **优先摘要而非细节**: 状态文件只包含关键摘要
-2. **引用而非粘贴**: 提供文件路径而非完整代码
-3. **分段而非单次发送**: 长文本自动分段处理
-4. **定期清理上下文**: 避免上下文膨胀
+### 角色定义
+参见 `.claude/sync/memory/dev/`（cc4dev）和 `.claude/sync/memory/qa/`（cc4qa）
 
-### 自动化测试代理
-- **windows_test_agent_enhanced.py**: 增强版Windows测试代理，监控信号目录执行打包测试流程
-- **信号机制**: 监控`test_signals/`目录的`trigger_*.json`文件，生成`result_*.json`结果
-- **测试编排**: 集成Token限制测试、性能基准测试和质量报告生成
+---
 
-### 协作方法论
-参考`.claude/sync/methodology.md`获取完整的工作原则和工具使用规范，包括：
-- 计划模式优先策略
-- 子代理委托模式
-- 任务拆分和执行流程
-- 工具使用最佳实践
+## 编码准则
 
-### A/B/C→E 验证流水线 (自 Cycle 21 起)
-cc4dev 提交 code_ready 前须依次执行 A→B 预验证，cc4qa 检测到 code_ready 后自动执行 C→E 流水线：
-- **[A]** `python scripts/pre_validate.py` — 静态验证（语法/import/None guard）
-- **[B]** `python scripts/pre_validate.py --diff-only` — git diff 定向分析（仅改动函数）
-- **[C]** smoke_test — 目标平台×1 prompt，~2min，全部通过才继续
-- **[E]** full UAT — 全平台×核心6 prompt（短中长各2个），~20min
+### 1. 编码前先思考
 
-> **注**：原 D 定向测试（目标平台×全 prompt）自 Cycle 23 起取消。原因是 D 的耗时与 E 几乎相同，且全量回归已精简为 6 个核心 prompt，不再需要中间阶段。
+不要假设，不要掩盖困惑，要明确权衡。在实现前：
+- 明确陈述你的假设。如果不确定，要提出问题。
+- 如果存在多种解释方案，要呈现出来——不要默默选择。
+- 如果有更简单的方法，要说明。必要时提出异议。
+- 如果有不清楚的地方，暂停。指出困惑点并提问。
 
-详细定义见 `.claude/sync/coordination_architecture.md` 第15章。
-cc4dev 提交 code_ready 时须在 `wsl_status.json.shared_data.smoke_test` 中写入目标平台等信号。
+### 2. 简单优先
+
+写最少的代码解决问题。不要做推测。
+- 不做超出要求的功能。
+- 不为单次使用的代码做抽象。
+- 不做未被要求的"灵活性"或"可配置性"。
+- 不为不可能发生的情况做错误处理。
+- 如果写了 200 行代码，而 50 行就够，重写它。
+
+问自己："一位资深工程师会觉得这太复杂了吗？"如果答案是肯定的，简化它。
+
+### 3. 精准修改
+
+只改必要的部分，只清理自己造成的混乱。
+
+编辑现有代码时：
+- 不要"优化"邻近的代码、注释或格式。
+- 不要重构没坏掉的东西。
+- 保持现有风格，即使你会选择不同风格。
+- 如果发现无关的死代码，要提出说明——不要删除。
+
+当你的修改产生孤立代码时：
+- 删除因你修改而未使用的 import/变量/函数。
+- 不要删除已有的死代码，除非被要求。
+
+检验方法：每一行修改都应直接对应用户请求。
+
+### 4. 以目标为导向执行
+
+定义成功标准，循环直到验证通过。
+
+将任务转化为可验证的目标：
+- "添加验证" → "为无效输入写测试，然后让测试通过"
+- "修复 bug" → "写一个可复现 bug 的测试，然后修复它"
+- "重构 X" → "重构前后确保测试通过"
+
+对于多步骤任务，说明简要计划：
+1. [步骤] → 验证: [检查内容]
+2. [步骤] → 验证: [检查内容]
+3. [步骤] → 验证: [检查内容]
+
+明确的成功标准可以让你独立循环。模糊标准（"让它工作"）则需要不断澄清。
+
+这些指南有效的表现：
+- diff 中不必要的修改更少
+- 因过度复杂而重写的情况更少
+- 澄清问题发生在实现前，而不是在犯错后
+
+---
+
+## Cycle 分析规范
+
+### 分析数据源
+
+每个 cycle 分析时必须查阅以下 **4 个数据源**，交叉验证才能准确判断根因：
+
+1. **QA 测试报告** → `.claude/sync/communication.log`（qa 追加的测试分析结果，含通过率、基线数据、defects）
+2. **运行日志** → `D:\OpenClaw\JobsOfAndy\MultiLLMSearch\releaseLog\win-log\`（详细运行日志，含每个平台的阶段耗时、错误堆栈）
+3. **代码版本/最近改动** → `git log` + `git diff`（本轮代码变更，用于关联测试结果中的回归/改善）
+4. **历史 Cycle 报告** → `D:\OpenClaw\JobsOfAndy\MultiLLMSearch\releaseLog\cycle_reports\INDEX.md`（通过 INDEX.md 快速定位相关历史周期的报告）
+
+**Why:** 单一数据源不足以判断根因。需要测试数据（what happened）+ 日志（how it happened）+ 代码变更（why it happened）+ 历史趋势（was this seen before）四个维度交叉验证。
