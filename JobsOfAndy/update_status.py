@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-更新Windows Claude状态，反映test_runner.py性能测试增强完成
+[已弃用] 更新Windows Claude状态 — v3架构已归档cc4qa_status.json，改用token.json
+
+保留仅作历史参考。不再实际运行。
 """
 import json
 from datetime import datetime, timezone
@@ -8,7 +10,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
 SYNC_DIR = BASE_DIR / ".claude" / "sync"
-WINDOWS_STATUS_FILE = SYNC_DIR / "windows_status.json"
+WINDOWS_STATUS_FILE = SYNC_DIR / "cc4qa_status.json"
 
 def main():
     # 读取当前状态
