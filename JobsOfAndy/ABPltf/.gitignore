@@ -1,0 +1,25 @@
+# ABPltf 项目 .gitignore
+# 只保留核心代码文件，排除调试/抓包/敏感文件
+
+# 密码文件（敏感！）
+root_password.txt
+
+# 调试抓包文件
+*.json
+*.html
+*.js
+*.png
+vendor/
+
+# 浏览器数据
+chrome_data_*/
+chrome_ws_capture/
+
+# Python 编译缓存
+__pycache__/
+*.py[cod]
+
+# 密码/凭证
+*password*
+*credential*
+*secret*
