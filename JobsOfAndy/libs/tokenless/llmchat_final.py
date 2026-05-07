@@ -4796,7 +4796,38 @@ class DoubaoHandler(BaseHandler):
 
                                 if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
                                     try:
-                                        # aria-describedby 未命中 → 走 hover 路径
+                                        # C69: aria-describedby 惰性渲染 → JS pointerenter 触发 Radix UI
+                                        # Radix UI tooltip 在 pointerenter 前不渲染到 DOM（惰性渲染）
+                                        # Playwright hover actionability 检查对此类按钮可能超时
+                                        # 改用 JS 事件直接触发，绕过 Playwright 可操作性检查
+                                        _desc_id = await elem.get_attribute('aria-describedby')
+                                        if _desc_id:
+                                            await elem.evaluate("""(btn) => {
+                                                btn.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
+                                                btn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
+                                            }""")
+                                            await asyncio.sleep(0.3)  # 等待 React/Radix UI 渲染 tooltip
+                                            _js_tip = await self.page.evaluate("""(descId) => {
+                                                const el = document.getElementById(descId);
+                                                if (el) return el.textContent || el.innerText || '';
+                                                const openTip = document.querySelector('[role="tooltip"][data-state="open"]');
+                                                if (openTip) return openTip.textContent || '';
+                                                return '';
+                                            }""", _desc_id)
+                                            if _js_tip and any(k in _js_tip.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
+                                                tooltip_text = _js_tip
+                                                eprint(f"    [JS pointerenter] {_js_tip}")
+                                            # 清理: 关闭 tooltip
+                                            await elem.evaluate("""(btn) => {
+                                                btn.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
+                                                btn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
+                                            }""")
+                                    except Exception as e:
+                                        eprint(f"    [JS pointerenter] 失败: {e}")
+
+                                if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
+                                    try:
+                                        # 以上未命中 → 走 Playwright hover 路径（降级）
                                         # 先移除可能的高亮
                                         await self.page.evaluate("""
                                             () => {
@@ -4804,9 +4835,9 @@ class DoubaoHandler(BaseHandler):
                                                 labels.forEach(label => label.remove());
                                             }
                                         """)
-                                        # 鼠标悬浮（timeout=1000: 2000→1000节省~7s/次）
+                                        # 鼠标悬浮（C68: timeout 2000→1000）
                                         await elem.hover(timeout=1000)
-                                        await asyncio.sleep(0.15)  # DB hover路径优化: 0.3→0.15，Radix UI tooltip 足够
+                                        await asyncio.sleep(0.15)  # DB hover路径优化: 0.3→0.15
 
                                         # 获取悬浮提示（多种方式）
                                         # 方法1: 通过 evaluate 获取可能的提示元素
