@@ -4629,13 +4629,8 @@ class DoubaoHandler(BaseHandler):
                     ].join(' ').toLowerCase();
                     return copyKeywords.some(k => combined.includes(k));
                 }});
-                // 语义命中直接排序返回；无语义命中回退全量 button 过滤
-                const pool = candidates.length > 0 ? candidates : allButtons.filter(btn => {{
-                    const r = btn.getBoundingClientRect();
-                    if (r.width < 5 || r.height < 5) return false;
-                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                    return cx >= xMin && cx <= xMax && cy >= yMin && cy <= yMax;
-                }});
+                // 无语义命中时返回 null，让下游步骤（JS语义 / hover验证）处理
+                const pool = candidates;
                 if (!pool.length) return null;
                 pool.sort((a, b) => {{
                     const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
