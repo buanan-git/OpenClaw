@@ -6109,8 +6109,8 @@ class QianwenHandler(BaseHandler):
         # ===== 历史未命中时强制滚动到底部，确保最新回复可见 =====
         iprint("  [滚动] 千问开始滚动到页面底部...")
         try:
-            # 方式1: 多次滚动主窗口（Cycle 20: 3→2次）
-            for i in range(2):
+            # 方式1: 多次滚动主窗口（Cycle 66: 2→1次，容器定位已有历史坐标+缓存选择器双重快速路径）
+            for i in range(1):
                 await self.page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                 await asyncio.sleep(0.15)
             # 方式2: 滚动所有可滚动容器
@@ -6288,7 +6288,24 @@ class QianwenHandler(BaseHandler):
         if result:
             return result
 
-        # ===== 5. DOM 文本提取回退（直接读取最新响应文本，避免 COPY_FAILED）=====
+        # ===== 5. 如果已找到响应容器，直接从容器提取文本（快速路径，避免17选择器循环）=====
+        # Cycle 66: 将容器提取提前到 DOM 选择器循环之前 — 当 response_container 已定位
+        # 时，容器 inner_text 提取仅需 ~1 次 DOM 操作，跳过 17 选择器 × 150ms 的最坏情况 ~2.5s
+        if response_container:
+            try:
+                text = await response_container.inner_text()
+                if text and len(text.strip()) > 20:
+                    self._pre_copied_content = text
+                    iprint(f"  [DOM回退-容器] ✅ 从已定位的响应容器提取: {len(text)} 字符")
+                    iprint(f"  [性能] 复制按钮查找(容器回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                    try:
+                        return await self.page.locator('body').first
+                    except:
+                        return None
+            except Exception as e:
+                iprint(f"  [DOM回退-容器] 提取失败: {e}")
+
+        # ===== 5a. DOM 文本提取回退（容器快速路径失败时的后备）=====
         # Cycle 22: 新增 — 当所有 UI 选择器失效时，直接从 DOM 提取响应内容
         # 参考 GPT handler 的 data-message-author-role 回退模式
         iprint("  [DOM回退] 尝试直接提取响应文本...")
@@ -6339,24 +6356,7 @@ class QianwenHandler(BaseHandler):
             except Exception:
                 continue
 
-        # ===== 5b. Cycle 32: 如果已找到响应容器，直接从容器提取文本 =====
-        # 当 response_container 已定位成功但所有复制按钮/Markdown/DOM选择器都失败时，
-        # 直接使用 step 1 中找到的容器文本作为最终回退
-        if response_container:
-            try:
-                text = await response_container.inner_text()
-                if text and len(text.strip()) > 20:
-                    self._pre_copied_content = text
-                    iprint(f"  [DOM回退-容器] ✅ 从已定位的响应容器提取: {len(text)} 字符")
-                    iprint(f"  [性能] 复制按钮查找(容器回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                    try:
-                        return await self.page.locator('body').first
-                    except:
-                        return None
-            except Exception as e:
-                iprint(f"  [DOM回退-容器] 提取失败: {e}")
-
-        # ===== 5c. Cycle 36: 终极回退 — 页面级 JS 扫描所有可见文本 =====
+        # ===== 5b. Cycle 36: 终极回退 — 页面级 JS 扫描所有可见文本 =====
         # 当所有 DOM 选择器和容器都失败时，通过 JS 扫描页面中所有可见文本节点，
         # 排除用户 prompt，找到最大文本块
         iprint("  [DOM回退-终极] 扫描页面所有可见文本...")
