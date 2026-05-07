@@ -1277,11 +1277,11 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     # ===== 第二阶段：持续监测直到连续5次稳定 =====
     no_change_count = 0
     # Cycle 18+: 平台级 stable_required 差异化
-    # CD:14（已验证 <14 导致 response_not_stable），GM:10（Cycle 51: 14→10, 3.0s 窗口足够）
+    # CD:8（C65: 14→8, C57豁免修复后DOM微调不再触发false reset, 2.4s窗口足够）
     # DS/KM/GPT/DB:8（流式稳定），QW:8（answerItem[-1]修复后基线干净）
     # Cycle 37: DS 8→6（DS 流式稳定，0.3s×6=1.8s窗口足够，减少~0.9s detection_overhead）
     _domain_stable = {
-        'claude.ai': 14,
+        'claude.ai': 8,  # C65: 14→8（C57 豁免后 DOM 微调不再 reset，2.4s 窗口足够）
         'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
         'tongyi.aliyun.com': 6,
         'doubao.com': 8,
