@@ -4835,8 +4835,11 @@ class DoubaoHandler(BaseHandler):
                                                 labels.forEach(label => label.remove());
                                             }
                                         """)
-                                        # 鼠标悬浮（C68: timeout 2000→1000）
-                                        await elem.hover(timeout=1000)
+                                        # 鼠标悬浮（C68: timeout 2000→1000；C70: force=True 绕过 actionability 检查）
+                                        # Radix UI tooltip trigger 按钮可能因 CSS 动画/pointer-events 处理
+                                        # 导致 Playwright actionability 检查超时（~7-10s/候选）
+                                        # force=True 跳过可见性/稳定性/pointer-events 检查，直接执行 hover
+                                        await elem.hover(timeout=1000, force=True)
                                         await asyncio.sleep(0.15)  # DB hover路径优化: 0.3→0.15
 
                                         # 获取悬浮提示（多种方式）
