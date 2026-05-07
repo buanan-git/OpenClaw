@@ -460,19 +460,27 @@ async def _call_web_platform_subprocess(platform: str, prompt: str,
             err_hint = f"\n最后日志: {err_output[-500:]}" if err_output else ""
             return {"status": "error", "error": f"调用超时（{outer_timeout}秒）{err_hint}", "stage_timing": stage_timing}
 
+        # 确认子进程退出码：stdout 关闭不保证 returncode 已设置，显式 wait() 获取
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except asyncio.TimeoutError:
+            pass
+
         elapsed = asyncio.get_event_loop().time() - start_time
         output = stdout.decode("utf-8", errors="replace")
         err_output = stderr_collector.get_output()
 
-        print(f"[{platform}] 子进程结束, exit_code={proc.returncode}, 耗时={elapsed:.1f}s, stdout={len(output)}字符")
+        print(f"[{platform}] 子进程完成, exit_code={proc.returncode}, 耗时={elapsed:.1f}s, stdout={len(output)}字符")
 
-        # 清理子进程树（Chrome僵尸进程回收）
-        # 正常退出时 proc.returncode 已设置，但 llmchat_final.py 可能因异常退出
-        # 而遗留 Chrome 子进程；进程树杀可安全清理这些孤儿
-        try:
-            _kill_process_subtree(proc.pid)
-        except Exception:
-            pass
+        # 清理子进程树：仅在异常退出时回收 Chrome 孤儿进程
+        # 正常退出 (returncode=0) 时 llmchat_final 已调用 close(keep_browser=True)
+        # 保留了 Chrome 进程供下一轮复用，不应杀进程树
+        # None != 0 为 True，所以 returncode 未设置时也会执行清理（安全兜底）
+        if proc.returncode != 0:
+            try:
+                _kill_process_subtree(proc.pid)
+            except Exception:
+                pass
 
         # 从输出中提取 ###RESULT### 标记的内容（llmchat_final 的输出格式）
         content = _extract_result_from_output(output)
