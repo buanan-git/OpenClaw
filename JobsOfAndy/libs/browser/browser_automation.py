@@ -912,6 +912,7 @@ class BrowserManager:
             "--no-restore-on-startup",           # 不恢复上次会话标签页
             "--disable-session-crashed-bubble",  # 禁止"恢复崩溃会话"弹窗
             "--disable-gpu",                     # GPU保护: 防止Windows非headless模式Chrome崩溃
+            "--lang=en-US",                      # 强制英文locale，避免中文输入法弹窗阻塞CDP初始化
         ]
 
         # 注意：不加 --restore-last-session，避免恢复上次会话标签页导致与新标签页冲突（出现两个标签页）
@@ -946,6 +947,25 @@ class BrowserManager:
             # 同时去除 PyInstaller 设置的 _MEIPASS（sys.frozen 场景）
             if hasattr(sys, "_MEIPASS"):
                 clean_env.pop("_MEIPASS2", None)
+
+            # === cycle=63: 抑制中文输入法弹窗阻塞 Chrome CDP 初始化 ===
+            # 百度输入法(baidupinyin.exe) 在 Chrome 启动时弹出 UI 对话框，阻塞 Chrome 主线程
+            # 导致 CDP WebSocket 无法及时就绪，connect_over_cdp 返回 ECONNREFUSED。
+            # 策略：杀掉已知输入法进程 + 设置环境变量强制英文输入
+            if platform.system() == "Windows":
+                clean_env.setdefault("LANG", "en_US.UTF-8")
+                clean_env.setdefault("LC_ALL", "en_US.UTF-8")
+                clean_env.setdefault("PYTHONIOENCODING", "utf-8")
+                # 杀掉已知中文输入法进程（不影响系统，下次手动切换输入法时会自启）
+                for _ime_proc in ("baidupinyin.exe", "ImeCard.exe", "ChsIME.exe",
+                                  "SogouCloud.exe", "SogouImeMgr.exe", "SogouImeWorker.exe"):
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/f", "/im", _ime_proc],
+                            capture_output=True, timeout=5
+                        )
+                    except Exception:
+                        pass
 
             # 启动浏览器进程
             if platform.system() == "Windows":
@@ -1123,10 +1143,28 @@ class BrowserManager:
                 except:
                     pass
             # === cycle=7: 深度清理重试 — 解决 QW 等平台 profile 损坏导致 CDP 端口永不绑定的问题
+            # === cycle=63: 修复 race condition — 端口已监听时说明 Chrome 进程活着，不删 profile ===
             if not getattr(self, '_launch_deep_clean_retried', False):
                 self._launch_deep_clean_retried = True
-                iprint(f"[浏览器] CDP连接失败，尝试深度清理用户数据目录后重试...")
                 user_data_dir = os.path.abspath(self.debug_dir) if self.debug_dir else os.path.abspath("./chrome_data")
+                # 端口已监听但 CDP 连不上 → 大概率是输入法弹窗阻塞 CDP 初始化，非 profile 损坏
+                if is_port_in_use(self.cdp_port):
+                    iprint(f"[浏览器] 端口 {self.cdp_port} 已监听但 CDP 未就绪，等待后重试连接...")
+                    await asyncio.sleep(5)
+                    try:
+                        self.browser = await self.playwright.chromium.connect_over_cdp(
+                            f"http://127.0.0.1:{self.cdp_port}"
+                        )
+                        iprint(f"[浏览器] 等待后连接成功")
+                        self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
+                        self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+                        await self.page.evaluate('1')
+                        self.save_state()
+                        iprint("[浏览器] 新浏览器启动并连接成功")
+                        return True
+                    except Exception as wait_e:
+                        iprint(f"[浏览器] 等待后仍连接失败: {wait_e}，执行深清理重试...")
+                iprint(f"[浏览器] CDP连接失败，尝试深度清理用户数据目录后重试...")
                 import shutil
                 try:
                     shutil.rmtree(user_data_dir)

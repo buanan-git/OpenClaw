@@ -4034,6 +4034,25 @@ class DoubaoHandler(BaseHandler):
             # 弹窗仍在，继续等待用户完成登录
             return False
 
+        # 1.5 检查是否在全页登录/落地页（非聊天界面）
+        # 豆包的全页登录页面特征：手机号登录/扫码登录选项卡、"你好，我是豆包"等
+        # 注意：这不是 .semi-modal 弹窗，而是整个页面替换为登录/落地页
+        landing_page_indicators = [
+            'div:has-text("手机号登录")',
+            'div:has-text("扫码登录")',
+            '[class*="login-tab"]',
+            '[class*="qrcode"]',
+            'div:has-text("下载电脑版")',
+            'div:has-text("你好，我是豆包")',
+        ]
+        for selector in landing_page_indicators:
+            try:
+                if await self.page.locator(selector).first.is_visible(timeout=800):
+                    iprint(f"  [检测] 检测到落地页元素 ({selector})，未登录")
+                    return False
+            except:
+                continue
+
         # 1. 弹窗已关闭，检查是否仍有"登录"按钮（未登录）
         login_selectors = [
             'button:has-text("登录")',
@@ -4411,6 +4430,32 @@ class DoubaoHandler(BaseHandler):
                         continue
             except Exception as e:
                 iprint(f"  [错误] 页面刷新失败: {e}")
+
+            if not candidates:
+                # 第三轮刷新后仍未找到输入框 → 可能页面已跳转到登录/落地页
+                iprint("  [检测] 刷新后仍未找到输入框，检查登录状态...")
+                logged_in = await self.check_login_status()
+                if not logged_in:
+                    iprint("  [检测] 确认已退出登录，标记为未登录状态")
+                    return None
+                # 已登录但找不到输入框 → 可能是页面异常，再 reload 一次
+                iprint("  [检测] 已登录但无输入框，再次刷新页面...")
+                try:
+                    await self.page.reload(timeout=30000)
+                    await asyncio.sleep(1.5)
+                    for selector in selectors:
+                        try:
+                            elem = await self.page.wait_for_selector(selector, timeout=5000)
+                            if elem and await elem.is_visible(timeout=2000):
+                                box = await elem.bounding_box()
+                                if box and box['width'] > 200 and box['height'] > 20:
+                                    candidates.append(elem)
+                                    dprint(f"    候选(二次刷新): {selector}")
+                                    break
+                        except Exception:
+                            continue
+                except Exception as e:
+                    iprint(f"  [错误] 二次刷新失败: {e}")
 
             if not candidates:
                 return None
@@ -8108,6 +8153,24 @@ async def main():
                         iprint("[错误] 重载后仍未找到输入框")
                 except Exception as e:
                     iprint(f"[Kimi] 重载失败: {e}")
+
+            # Doubao 输入框未找到 → 可能是登录状态丢失，重新检查登录
+            if isinstance(handler, DoubaoHandler):
+                iprint("[豆包] 输入框未找到，重新检查登录状态...")
+                logged_in = await handler.check_login_status()
+                if not logged_in:
+                    iprint("[豆包] 登录状态已丢失，等待重新登录...")
+                    login_success = await handler.wait_for_login(timeout=300)
+                    if login_success:
+                        iprint("[豆包] 重新登录成功，查找输入框...")
+                        await asyncio.sleep(2)
+                        input_element = await handler.find_input_box()
+                        if input_element:
+                            iprint("[豆包] 登录后找到输入框")
+                        else:
+                            iprint("[错误] 登录后仍未找到输入框")
+                    else:
+                        iprint("[错误] 豆包重新登录失败")
 
             if not input_element:
                 iprint("[错误] 没有找到输入框，退出")

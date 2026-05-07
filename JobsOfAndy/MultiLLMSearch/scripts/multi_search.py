@@ -215,17 +215,26 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
         result["elapsed"] = elapsed
 
         # 检测"复制按钮失败"：页面已响应但无法获取内容，自动重试1次
+        # 注意：重试子进程使用独立数据目录（data_dir + "_retry"），
+        # 避免两个子进程共享同一 chrome_data 目录导致竞态条件：
+        #   原始子进程的 deep cleanup (shutil.rmtree chrome_data) 会删除 Chrome profile，
+        #   导致重试子进程的 Chrome 实例崩溃，输入框无法定位。
+        #   独立目录 = 隔离清理风险 + 重试成功率提升。
         if (result.get("status") == "error"
                 and "COPY_FAILED" in (result.get("error") or "")
                 and _auto_retry):
             print(f"[{platform}] 复制按钮定位失败，自动重试（仅1次）...")
             on_result(platform, {"status": "running", "content": None, "error": "复制按钮失败，自动重试中...",
                                  "started_at": start_ts})
-            # 重试策略：保留状态文件复用已有浏览器，传递 --refresh-page 强制刷新页面
-            # 避免复用异常 session 后的页面（模态框/加载状态等），同时避免重启 Chrome 进程
-            print(f"[{platform}] 重试模式：复用已有浏览器，强制刷新页面...")
+            # 重试策略：使用独立数据目录（chrome_data_{platform}_retry），
+            # 避免与原始子进程的 chrome_data 目录冲突。
+            # 传递 --refresh-page 强制刷新页面，避免复用异常 session 后的页面状态。
+            retry_data_dir = data_dir.rstrip("\\/") + "_retry"
+            retry_state_file = state_file.replace(".json", "_retry.json")
+            os.makedirs(retry_data_dir, exist_ok=True)
+            print(f"[{platform}] 重试模式：独立数据目录 {retry_data_dir}，强制刷新页面...")
             result = await _call_web_platform_subprocess(
-                platform, prompt, state_file, data_dir, search_id,
+                platform, prompt, retry_state_file, retry_data_dir, search_id,
                 timeout=timeout, extra_args=["--refresh-page"])
             elapsed = round(time.time() - start_ts, 1)
             result["started_at"] = start_ts
