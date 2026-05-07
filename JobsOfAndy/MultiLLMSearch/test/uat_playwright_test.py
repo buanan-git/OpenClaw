@@ -1055,8 +1055,8 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                 log(f"{'='*60}")
 
                 try:
-                    # 超时策略：fix_mode=动态超时(短60s/中120s/长180s)，normal=固定超时160s
-                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT) if fix_mode else PLATFORM_TIMEOUT
+                    # 超时策略：动态超时(短60s/中120s/长180s)，不再区分 fix/normal 模式
+                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
                     log(f"  => 超时: {prompt_timeout}s ({'动态' if fix_mode else '固定'}, prompt长度: {prompt_case['length']})")
                     result = search_by_ui(
                         page=page,

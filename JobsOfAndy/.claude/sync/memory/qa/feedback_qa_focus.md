@@ -136,3 +136,24 @@ test_done 的 communication.log 条目必须包含：
 2. cc4dev 的 `changes` 和 `risk` 字段指导测试重点区域
 3. defects 中的 medium+ 问题必须提供足够上下文供 cc4dev 定位根因
 4. 不做代码修改——cc4qa 只测试、分析、报告
+
+---
+
+## 🚫 交付物边界（硬规则）
+
+**Rule**: test_done 完成后，cc4qa 的产出物**仅限**两个文件：`communication.log`（追加分析）+ `token.json`（更新状态）。不得创建或修改 `releaseLog/cycle_reports/` 下的任何文件，不得修改 `INDEX.md`。
+**Why**: `releaseLog/cycle_reports/` 下的战略总结报告和 INDEX.md 是 cc4dev 在 code_ready 后的异步职责（coordination_v3.md §5.4）。cc4qa 越权产出这些文件会导致：
+- dev 的视角（改动意图 + 战略判断）缺失
+- 两份报告可能冲突，用户需要交叉比对
+- 跨会话的模式固化：一次越权未被纠正 → 后续 session 视为正常流程
+**How to apply**: 每次 test_done 完成后，自检交付物清单：
+  1. ✅ `communication.log` 已追加（含完整分析）
+  2. ✅ `token.json` 已更新为 `test_done`
+  3. ❌ 没有创建任何 `releaseLog/cycle_reports/` 下的文件
+  4. ❌ 没有修改 `INDEX.md`
+  5. ❌ 没有创建当前工作目录下的独立报告文件
+超出此清单的任何产出物，必须先问："这是 cc4qa 的职责吗？"——如果不是，停。
+
+**Rule**: cc4qa 不得在 `communication.log` + `token.json` 之外产出任何"交付物性质"的文件。调试截图、日志读取等中间产物用完即弃，不提交不留存。
+**Why**: 交付物扩张是渐进式的——"加一点说明"→"独立文件"→"更新索引"→模式固化。防微杜渐比事后纠正成本低得多。
+**How to apply**: 如需保存中间数据供 dev 参考，应使用 communication.log 的正文或 defects 字段承载，而非创建独立文件。

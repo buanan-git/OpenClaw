@@ -1,0 +1,59 @@
+{
+  "env": {
+    "CLAUDE_ROLE": "dev"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(python -c *)",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)",
+      "Bash(cd:*)",
+      "Bash(rm -f *)",
+      "Bash(mv *)",
+      "Bash(git *)",
+      "Bash(gh *)",
+      "Write(**/.claude/sync/communication.log)",
+      "Write(**/.claude/sync/token.json)",
+      "Write(**/releaseLog/cycle_reports/*)",
+      "Read(**/releaseLog/cycle_reports/*)",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/sync/cron_analysis.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/sync/cron_detail.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/sync/cron_gap_analysis.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/sync/build_and_test_checklist.md\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/sync/windows-task-guide.md\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_output.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_parsed.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_period.json\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_session_detail.txt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/parse_events.py\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/archive/v2.5/\")",
+      "Bash(rm -rf D:/OpenClaw/JobsOfAndy/.claude/sync/__pycache__/)",
+      "Bash(rm -f D:/OpenClaw/JobsOfAndy/.claude/scheduled_tasks.lock)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/set_claude_title.sh 2>/dev/null || title Claude ${CLAUDE_ROLE:-unknown} Instance 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "command": "echo \"Claude Development Instance (cc4dev) - Shared memory with cc4qa\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python .claude/sync/claude_ps.py 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
+  },
+  "autoMemoryDirectory": ".claude/sync/memory/dev"
+}

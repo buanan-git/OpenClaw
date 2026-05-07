@@ -1,0 +1,70 @@
+{
+  "env": {
+    "CLAUDE_ROLE": "dev"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import sys; print\\(''Python:'', sys.version\\); import selenium; print\\(''selenium OK''\\); import requests; print\\(''requests OK''\\)\")",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)",
+      "Bash(cd:*)",
+      "Bash(timeout 3 python scripts/windows_test_agent.py)",
+      "Bash(date -Is)",
+      "Bash(echo \"[$\\(date -Is\\)] windows_claude: 启动自进化迭代 - WSL实例请读取windows_status.json和iteration_start_guide.md，执行性能测试和问题分析\")",
+      "Bash(python -c \"import sys; print\\('Python:', sys.version\\); import aiohttp; print\\('aiohttp OK'\\); import pyperclip; print\\('pyperclip OK'\\)\")",
+      "Bash(python scripts/build.py --skip-deps --skip-mac-export)",
+      "Bash(start \"\" \"release/MultiLLMSearch_v1.0.0_windows/MultiLLMSearch.exe\")",
+      "Bash(cmd.exe /c start.bat)",
+      "Bash(timeout 10 curl -s http://localhost:8082)",
+      "Bash(start /B MultiLLMSearch.exe)",
+      "Bash(./MultiLLMSearch.exe)",
+      "Bash(mv claude_sync_manager.py backup/)",
+      "Bash(mv log_analyzer.py backup/)",
+      "Bash(mv analysis_document_manager.py backup/)",
+      "Bash(mv smart_context_manager.py backup/)",
+      "Bash(mv shared_tasks.json backup/)",
+      "Bash(mv communication_protocol_design.md backup/)",
+      "Bash(mv context_optimization_guide.md backup/)",
+      "Bash(mv iteration_start_guide.md backup/)",
+      "Bash(mv methodology.md backup/)",
+      "Bash(mv optimization_summary_cycle_1.md backup/)",
+      "Bash(mv performance_code_analysis_report.md backup/)",
+      "Bash(mkdir -p \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup\")",
+      "Bash(cp \"D:/OpenClaw/JobsOfAndy/.claude/sync/README.md\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/README.md.bak_$\\(date +%Y%m%d_%H%M%S\\)\")",
+      "Bash(cp \"D:/OpenClaw/JobsOfAndy/.claude/sync/mission.json\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/mission.json.bak_$\\(date +%Y%m%d_%H%M%S\\)\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/release/MultiLLMSearch_v1.0.0_windows.backup\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/release/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/release/merge_splits.bat\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/release/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/release/merge_splits.sh\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/release/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/workLog/python-3.14.3-macos11.pkg\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/workLog/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/workLog/browser_debug\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/workLog/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/workLog/worklog_prompt\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/workLog/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/workLog/历史版本\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/workLog/\")",
+      "Bash(mkdir -p \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/root\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/demo.md\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/root/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/msgCenter\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/root/\")",
+      "Bash(mv \"D:/OpenClaw/JobsOfAndy/test_signals\" \"D:/OpenClaw/JobsOfAndy/.claude/sync/backup/root/\")"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/set_claude_title.sh 2>/dev/null || title Claude ${CLAUDE_ROLE:-unknown} Instance 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "command": "echo \"Claude Role: ${CLAUDE_ROLE:-not set}\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2 && echo \"Auto memory directory config: $(grep -o '\"autoMemoryDirectory\":\"[^\"]*' .claude/settings.local.json | cut -d'\"' -f4 2>/dev/null || echo 'not found')\" >&2"
+          }
+        ]
+      }
+    ]
+  },
+  "autoMemoryDirectory": "C:/Users/buanan/.claude/projects/D--OpenClaw/memory/${CLAUDE_ROLE}"
+}

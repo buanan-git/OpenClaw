@@ -72,7 +72,7 @@ def main():
 
     print(f"\n测试完成，详细报告: {report_file}")
 
-    # 将关键结果写入windows_status.json的共享数据
+    # 将关键结果写入cc4qa_status.json的共享数据
     # 这里可以添加代码更新状态文件
 
     return all(r["success"] for r in results)

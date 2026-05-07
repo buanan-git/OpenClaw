@@ -1,0 +1,23 @@
+2026-05-03 22:06:44.674 | ⇄ res ✓ sessions.list 5105ms conn=4d8408ae…efc0 id=34841aff…43fc
+2026-05-03 22:06:44.686 | ⇄ res ✓ node.list 327324ms conn=4d8408ae…efc0 id=0c66feb5…e34a
+2026-05-03 22:06:49.537 | ⇄ res ✓ sessions.list 4840ms conn=4d8408ae…efc0 id=513ec6c8…cbc7
+2026-05-03 22:07:07.177 | ⇄ res ✓ sessions.list 5065ms conn=4d8408ae…efc0 id=ff1fb094…2e6a
+2026-05-03 22:07:12.181 | ⇄ res ✓ sessions.list 4992ms conn=4d8408ae…efc0 id=575e4278…5e4e
+2026-05-03 22:07:12.188 | agent cleanup timed out: runId=a64b5c28-6a46-4359-99e3-142f168a3155 sessionId=46767a0b-8b24-46ee-b140-54e4c69cc190 step=pi-trajectory-flush timeoutMs=10000
+2026-05-03 22:14:28.987 | [trace:embedded-run] startup stages: runId=a1f3cc77-8977-454e-927a-e57a1d3cab16 sessionId=46767a0b-8b24-46ee-b140-54e4c69cc190 phase=attempt-dispatch totalMs=267434 stages=workspace:1ms@1ms,runtime-pl
+2026-05-03 22:14:32.830 | ⇄ res ✓ node.list 104105ms conn=4d8408ae…efc0 id=92cc8041…faa9
+2026-05-03 22:27:06.154 | [trace:embedded-run] prep stages: runId=a1f3cc77-8977-454e-927a-e57a1d3cab16 sessionId=46767a0b-8b24-46ee-b140-54e4c69cc190 phase=stream-ready totalMs=757150 stages=workspace-sandbox:3839ms@3839ms,ski
+2026-05-03 22:29:25.190 | ⇄ res ✓ node.list 341493ms conn=4d8408ae…efc0 id=9286d7c2…30c0
+2026-05-03 22:29:30.891 | ⇄ res ✓ sessions.list 5690ms conn=4d8408ae…efc0 id=400b2add…972a
+2026-05-03 22:29:37.408 | ⇄ res ✓ sessions.list 6509ms conn=4d8408ae…efc0 id=e9df7771…9169
+2026-05-03 22:29:37.430 | ⇄ res ✓ node.list 6531ms conn=4d8408ae…efc0 id=f010ccaa…155d
+2026-05-03 22:30:07.491 | Workspace OK: D:\OpenClaw
+2026-05-03 22:30:07.505 | Sessions OK: ~\.openclaw\agents\main\sessions
+2026-05-03 22:30:11.959 | ⇄ res ✓ sessions.list 8479ms conn=4d8408ae…efc0 id=92aa9667…af3d
+2026-05-03 22:30:17.706 | ⇄ res ✓ sessions.list 5740ms conn=4d8408ae…efc0 id=1ca930a5…c57c
+2026-05-03 22:30:17.721 | closed before connect conn=1b90012a-af6e-407c-960e-84de20c6d197 peer=127.0.0.1:52812->127.0.0.1:18789 remote=127.0.0.1 fwd=n/a origin=n/a host=127.0.0.1:18789 ua=n/a code=1006 reason=n/a
+2026-05-03 22:30:17.730 | agent cleanup timed out: runId=a1f3cc77-8977-454e-927a-e57a1d3cab16 sessionId=46767a0b-8b24-46ee-b140-54e4c69cc190 step=pi-trajectory-flush timeoutMs=10000
+2026-05-03 22:30:17.740 | ⇄ res ✓ node.list 14262ms conn=4d8408ae…efc0 id=d6897477…645d
+2026-05-03 22:30:19.827 | Config overwrite: C:\Users\buanan\.openclaw\openclaw.json (sha256 dc96998e68a9a8ace08f361736b524590dbcd4ff757f4b17e493e9b92c29097a -> ac18ed1788c747f80c9c67e0f276f08c52c2a24272194f406dc6fb13c6d6508f, 
+2026-05-03 22:30:32.211 | config change detected; evaluating reload (meta.lastTouchedAt, wizard.lastRunAt, wizard.lastRunCommand)
+2026-05-03 22:30:34.166 | Updated ~\.openclaw\openclaw.json

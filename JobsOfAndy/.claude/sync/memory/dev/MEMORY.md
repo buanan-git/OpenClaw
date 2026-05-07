@@ -13,3 +13,4 @@
 - [Project: 每个 Cycle 的 5 个数据分析源](cycle_data_sources.md) — 每个 cycle 分析时必须查阅的 5 个数据来源：§6.3 阶段分析报告、communication.log、win-log、git log/diff、历史 cycle 报告
 - [Feedback: QA 角色边界](feedback_role_boundary.md) — QA 报告是数据参考，优化方案以 dev 自身分析为主，QA 建议仅作参考线索
 - [Project: C19 回退策略](project_c19_fallback.md) — Cycle 51 不理想时回退 C19 对比测试，排除环境因素干扰，三段数据对比判定根因
+- [Feedback: Token 交接规程](feedback_token_handoff_protocol.md) — 每次通过信号拿到 token 控制权时，必须读 V3 方案 + 加载任务清单

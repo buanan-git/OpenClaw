@@ -1,0 +1,16 @@
+CRON 死亡事件 (最后一条cron后间隔>30分钟才有非cron记录):
+
+=== 汇总 ===
+May 4: 156 cron entries, 14 non-cron entries
+Cron 连续运行段:
+  00:08-00:19 (11min, 1 entries)
+  00:19-00:39 (19min, 6 entries)
+  00:43-17:00 (977min, 16 entries)
+  02:18-23:30 (1272min, 1 entries)
+  02:23-23:55 (1292min, 12 entries)
+  08:59-10:18 (79min, 10 entries)
+  10:21-10:45 (24min, 4 entries)
+  11:23-18:00 (397min, 29 entries)
+  14:53-15:50 (56min, 11 entries)
+  15:52-18:50 (178min, 44 entries)
+  19:19-21:15 (117min, 22 entries)

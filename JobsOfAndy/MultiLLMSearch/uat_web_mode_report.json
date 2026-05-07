@@ -1,114 +1,53 @@
 {
-  "timestamp": "2026-05-04T18:36:23.778565",
+  "timestamp": "2026-05-07T02:26:07.380436",
   "test_type": "UAT_WEB_MODE_PLAYWRIGHT",
   "summary": {
-    "total_tests": 30,
-    "successful_tests": 30,
-    "success_rate": 100.0,
+    "total_tests": 2,
+    "successful_tests": 1,
+    "successful_tests_raw": 1,
+    "success_rate": 50.0,
+    "quality_issues": null,
     "aggregate_success": 0,
     "total_aggregates": 0,
     "rounds": 1,
-    "prompts": 6,
+    "prompts": 1,
     "platforms": [
-      "GPT",
-      "KM",
-      "DS",
-      "DB",
-      "QW"
+      "GM",
+      "DB"
     ],
     "effective_baselines": {
       "DB": {
-        "avg_ms": 11285,
+        "avg_ms": 117950,
         "all_ms": [
-          27597,
-          7439,
-          7436,
-          7680,
-          9926,
-          7631
+          117950
         ],
-        "count": 6
+        "count": 1
       },
-      "DS": {
-        "avg_ms": 3404,
+      "GM": {
+        "avg_ms": 177782,
         "all_ms": [
-          6547,
-          2799,
-          2752,
-          2725,
-          2749,
-          2853
+          177782
         ],
-        "count": 6
-      },
-      "GPT": {
-        "avg_ms": 13464,
-        "all_ms": [
-          13404,
-          13222,
-          13663,
-          13436,
-          13529,
-          13529
-        ],
-        "count": 6
-      },
-      "KM": {
-        "avg_ms": 10882,
-        "all_ms": [
-          40926,
-          4685,
-          4783,
-          4675,
-          5030,
-          5190
-        ],
-        "count": 6
-      },
-      "QW": {
-        "avg_ms": 9266,
-        "all_ms": [
-          9335,
-          8498,
-          9199,
-          10181,
-          9111,
-          9271
-        ],
-        "count": 6
+        "count": 1
       }
     }
   },
   "rounds": {
     "round_1": {
       "ai_intro": {
-        "search_id": "6de224ae",
+        "search_id": "f2bd4937",
         "prompt": "简述人工智能",
         "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 188,
-            "elapsed": 34.0
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 510,
-            "elapsed": 47.1
+          "GM": {
+            "status": "error",
+            "content_length": 0,
+            "elapsed": 226.5,
+            "error": "未找到结果标记 [诊断] MONITOR:Gemini submit_failed (耗时 211s) 原始输出： [ConfigLoader] is_frozen=False [ConfigLoader] sys.executable=C:\\Program Files\\Python312\\python.exe [ConfigLoader] 模块ID: 2311361190032, 实例ID: 2"
           },
           "DB": {
             "status": "done",
-            "content_length": 11,
-            "elapsed": 60.1
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 932,
-            "elapsed": 70.8
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 200,
-            "elapsed": 146.9
+            "content_length": 4285,
+            "elapsed": 68.8
           }
         },
         "aggregate": {
@@ -120,634 +59,46 @@
         "node_timing": {
           "start": 0.0,
           "typing_done": {
-            "delta_s": 8.404,
-            "since_start_s": 8.404
+            "delta_s": 6.18,
+            "since_start_s": 6.18
           },
           "search_clicked": {
-            "delta_s": 0.79,
-            "since_start_s": 9.193
+            "delta_s": 1.134,
+            "since_start_s": 7.314
           },
           "first_card_appeared": {
-            "delta_s": 1.365,
-            "since_start_s": 10.559
+            "delta_s": 1.244,
+            "since_start_s": 8.559
           },
           "all_platforms_done": {
-            "delta_s": 147.858,
-            "since_start_s": 158.417
+            "delta_s": 457.496,
+            "since_start_s": 466.055
           },
           "aggregation_done": {
-            "delta_s": 4.627,
-            "since_start_s": 163.044
+            "delta_s": 4.309,
+            "since_start_s": 470.363
           },
-          "total_s": 163.5,
+          "total_s": 470.7,
           "platforms": {
-            "DS": 34.0,
-            "GPT": 47.1,
-            "DB": 60.1,
-            "QW": 70.8,
-            "KM": 146.9
+            "GM": 226.5,
+            "DB": 68.8
           },
           "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 100,
-              "fill_submit_ms": 2649,
-              "wait_response_ms": 5063,
-              "detection_overhead_ms": 3667,
-              "copy_find_ms": 131
-            },
-            "KM": {
-              "input_locate_ms": 146,
-              "fill_submit_ms": 39491,
-              "wait_response_ms": 24547,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 1289
-            },
             "DB": {
-              "input_locate_ms": 161,
-              "fill_submit_ms": 4130,
-              "wait_response_ms": 22715,
-              "detection_overhead_ms": 19242,
-              "copy_find_ms": 4064
+              "input_locate_ms": 760,
+              "fill_submit_ms": 102268,
+              "wait_response_ms": 194778,
+              "copy_find_ms": 14922
             },
-            "QW": {
-              "input_locate_ms": 98,
-              "fill_submit_ms": 4462,
-              "wait_response_ms": 37893,
-              "copy_find_ms": 4775
-            },
-            "GPT": {
-              "input_locate_ms": 102,
-              "fill_submit_ms": 9542,
-              "wait_response_ms": 10189,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3760
+            "GM": {
+              "input_locate_ms": 154948,
+              "fill_submit_ms": 22834
             }
           }
         },
         "effective_baselines": {
-          "DB": 27597,
-          "DS": 6547,
-          "GPT": 13404,
-          "KM": 40926,
-          "QW": 9335
-        }
-      },
-      "nlp_history": {
-        "search_id": "53a208f8",
-        "prompt": "全面分析自然语言处理技术的发展历程、关键技术（如Transformer、BERT、GPT等）及未来趋势，不少于600字",
-        "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 1967,
-            "elapsed": 38.4
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 1707,
-            "elapsed": 59.7
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 2302,
-            "elapsed": 78.5
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 2441,
-            "elapsed": 46.9
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 1805,
-            "elapsed": 67.3
-          }
-        },
-        "aggregate": {
-          "status": "skipped",
-          "content_length": 0,
-          "elapsed": 0
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 10.466,
-            "since_start_s": 10.466
-          },
-          "search_clicked": {
-            "delta_s": 0.799,
-            "since_start_s": 11.265
-          },
-          "first_card_appeared": {
-            "delta_s": 1.329,
-            "since_start_s": 12.594
-          },
-          "all_platforms_done": {
-            "delta_s": 244.291,
-            "since_start_s": 256.886
-          },
-          "aggregation_done": {
-            "delta_s": 4.448,
-            "since_start_s": 261.334
-          },
-          "total_s": 261.8,
-          "platforms": {
-            "DS": 38.4,
-            "KM": 59.7,
-            "DB": 78.5,
-            "GPT": 46.9,
-            "QW": 67.3
-          },
-          "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 71,
-              "fill_submit_ms": 2600,
-              "wait_response_ms": 25275,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 128
-            },
-            "KM": {
-              "input_locate_ms": 140,
-              "fill_submit_ms": 2839,
-              "wait_response_ms": 14788,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 1706
-            },
-            "DB": {
-              "input_locate_ms": 200,
-              "fill_submit_ms": 3512,
-              "wait_response_ms": 56059,
-              "copy_find_ms": 3727
-            },
-            "QW": {
-              "input_locate_ms": 147,
-              "fill_submit_ms": 4094,
-              "wait_response_ms": 39467,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 4257
-            },
-            "GPT": {
-              "input_locate_ms": 120,
-              "fill_submit_ms": 9340,
-              "wait_response_ms": 18403,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3762
-            }
-          }
-        },
-        "effective_baselines": {
-          "DB": 7439,
-          "DS": 2799,
-          "GPT": 13222,
-          "KM": 4685,
-          "QW": 8498
-        }
-      },
-      "black_hole": {
-        "search_id": "b8b89d87",
-        "prompt": "用通俗的语言解释黑洞是什么，它是如何形成的",
-        "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 725,
-            "elapsed": 24.1
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 610,
-            "elapsed": 40.3
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 694,
-            "elapsed": 48.3
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 962,
-            "elapsed": 71.8
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 427,
-            "elapsed": 32.6
-          }
-        },
-        "aggregate": {
-          "status": "skipped",
-          "content_length": 0,
-          "elapsed": 0
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 6.769,
-            "since_start_s": 6.769
-          },
-          "search_clicked": {
-            "delta_s": 1.107,
-            "since_start_s": 7.876
-          },
-          "first_card_appeared": {
-            "delta_s": 1.356,
-            "since_start_s": 9.232
-          },
-          "all_platforms_done": {
-            "delta_s": 194.604,
-            "since_start_s": 203.836
-          },
-          "aggregation_done": {
-            "delta_s": 4.519,
-            "since_start_s": 208.356
-          },
-          "total_s": 208.8,
-          "platforms": {
-            "DS": 24.1,
-            "KM": 40.3,
-            "GPT": 48.3,
-            "QW": 71.8,
-            "DB": 32.6
-          },
-          "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 88,
-              "fill_submit_ms": 2540,
-              "wait_response_ms": 11669,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 124
-            },
-            "KM": {
-              "input_locate_ms": 320,
-              "fill_submit_ms": 2661,
-              "wait_response_ms": 23438,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 1802
-            },
-            "DB": {
-              "input_locate_ms": 185,
-              "fill_submit_ms": 3475,
-              "wait_response_ms": 172418,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3776
-            },
-            "QW": {
-              "input_locate_ms": 112,
-              "fill_submit_ms": 4595,
-              "wait_response_ms": 39202,
-              "copy_find_ms": 4492
-            },
-            "GPT": {
-              "input_locate_ms": 56,
-              "fill_submit_ms": 9815,
-              "wait_response_ms": 10664,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3792
-            }
-          }
-        },
-        "effective_baselines": {
-          "DB": 7436,
-          "DS": 2752,
-          "GPT": 13663,
-          "KM": 4783,
-          "QW": 9199
-        }
-      },
-      "travel_plan": {
-        "search_id": "a790673d",
-        "prompt": "规划一个为期7天的日本东京旅游行程，包括景点推荐和美食指南",
-        "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 1933,
-            "elapsed": 45.9
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 1246,
-            "elapsed": 69.7
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 1506,
-            "elapsed": 77.5
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 1210,
-            "elapsed": 51.2
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 1909,
-            "elapsed": 96.1
-          }
-        },
-        "aggregate": {
-          "status": "skipped",
-          "content_length": 0,
-          "elapsed": 0
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 7.936,
-            "since_start_s": 7.936
-          },
-          "search_clicked": {
-            "delta_s": 0.736,
-            "since_start_s": 8.672
-          },
-          "first_card_appeared": {
-            "delta_s": 1.374,
-            "since_start_s": 10.046
-          },
-          "all_platforms_done": {
-            "delta_s": 149.26,
-            "since_start_s": 159.306
-          },
-          "aggregation_done": {
-            "delta_s": 4.46,
-            "since_start_s": 163.766
-          },
-          "total_s": 164.2,
-          "platforms": {
-            "DS": 45.9,
-            "QW": 69.7,
-            "DB": 77.5,
-            "GPT": 51.2,
-            "KM": 96.1
-          },
-          "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 93,
-              "fill_submit_ms": 2507,
-              "wait_response_ms": 35292,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 125
-            },
-            "KM": {
-              "input_locate_ms": 113,
-              "fill_submit_ms": 2747,
-              "wait_response_ms": 79192,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 1815
-            },
-            "DB": {
-              "input_locate_ms": 139,
-              "fill_submit_ms": 3241,
-              "wait_response_ms": 55789,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 4300
-            },
-            "QW": {
-              "input_locate_ms": 141,
-              "fill_submit_ms": 4894,
-              "wait_response_ms": 36201,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 5146
-            },
-            "GPT": {
-              "input_locate_ms": 84,
-              "fill_submit_ms": 9629,
-              "wait_response_ms": 20566,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3723
-            }
-          }
-        },
-        "effective_baselines": {
-          "DB": 7680,
-          "DS": 2725,
-          "GPT": 13436,
-          "KM": 4675,
-          "QW": 10181
-        }
-      },
-      "python_vs_java": {
-        "search_id": "fd879bba",
-        "prompt": "对比Python和Java的编程语言特性、适用场景和性能差异",
-        "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 1447,
-            "elapsed": 32.8
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 1209,
-            "elapsed": 51.4
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 1062,
-            "elapsed": 51.4
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 814,
-            "elapsed": 54.1
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 1905,
-            "elapsed": 74.4
-          }
-        },
-        "aggregate": {
-          "status": "skipped",
-          "content_length": 0,
-          "elapsed": 0
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 6.698,
-            "since_start_s": 6.698
-          },
-          "search_clicked": {
-            "delta_s": 0.994,
-            "since_start_s": 7.692
-          },
-          "first_card_appeared": {
-            "delta_s": 1.403,
-            "since_start_s": 9.095
-          },
-          "all_platforms_done": {
-            "delta_s": 75.518,
-            "since_start_s": 84.613
-          },
-          "aggregation_done": {
-            "delta_s": 4.554,
-            "since_start_s": 89.167
-          },
-          "total_s": 89.6,
-          "platforms": {
-            "DS": 32.8,
-            "KM": 51.4,
-            "GPT": 51.4,
-            "DB": 54.1,
-            "QW": 74.4
-          },
-          "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 111,
-              "fill_submit_ms": 2526,
-              "wait_response_ms": 20547,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 112
-            },
-            "KM": {
-              "input_locate_ms": 124,
-              "fill_submit_ms": 2720,
-              "wait_response_ms": 33546,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 2186
-            },
-            "DB": {
-              "input_locate_ms": 191,
-              "fill_submit_ms": 6005,
-              "wait_response_ms": 30214,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3730
-            },
-            "QW": {
-              "input_locate_ms": 203,
-              "fill_submit_ms": 4392,
-              "wait_response_ms": 39682,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 4516
-            },
-            "GPT": {
-              "input_locate_ms": 85,
-              "fill_submit_ms": 9687,
-              "wait_response_ms": 12582,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3757
-            }
-          }
-        },
-        "effective_baselines": {
-          "DB": 9926,
-          "DS": 2749,
-          "GPT": 13529,
-          "KM": 5030,
-          "QW": 9111
-        }
-      },
-      "climate_change": {
-        "search_id": "49745e6a",
-        "prompt": "全球变暖的主要原因是什么？我们每个人可以做什么来减少碳排放？",
-        "platform_results": {
-          "DS": {
-            "status": "done",
-            "content_length": 1390,
-            "elapsed": 31.7
-          },
-          "KM": {
-            "status": "done",
-            "content_length": 694,
-            "elapsed": 47.7
-          },
-          "GPT": {
-            "status": "done",
-            "content_length": 667,
-            "elapsed": 50.3
-          },
-          "DB": {
-            "status": "done",
-            "content_length": 631,
-            "elapsed": 53.0
-          },
-          "QW": {
-            "status": "done",
-            "content_length": 1537,
-            "elapsed": 68.1
-          }
-        },
-        "aggregate": {
-          "status": "skipped",
-          "content_length": 0,
-          "elapsed": 0
-        },
-        "monitors": [],
-        "node_timing": {
-          "start": 0.0,
-          "typing_done": {
-            "delta_s": 7.159,
-            "since_start_s": 7.159
-          },
-          "search_clicked": {
-            "delta_s": 1.364,
-            "since_start_s": 8.523
-          },
-          "first_card_appeared": {
-            "delta_s": 1.381,
-            "since_start_s": 9.904
-          },
-          "all_platforms_done": {
-            "delta_s": 69.109,
-            "since_start_s": 79.012
-          },
-          "aggregation_done": {
-            "delta_s": 4.601,
-            "since_start_s": 83.613
-          },
-          "total_s": 84.1,
-          "platforms": {
-            "DS": 31.7,
-            "KM": 47.7,
-            "GPT": 50.3,
-            "DB": 53.0,
-            "QW": 68.1
-          },
-          "platform_stage_timing": {
-            "DS": {
-              "input_locate_ms": 67,
-              "fill_submit_ms": 2648,
-              "wait_response_ms": 20082,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 138
-            },
-            "KM": {
-              "input_locate_ms": 142,
-              "fill_submit_ms": 2691,
-              "wait_response_ms": 29473,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 2357
-            },
-            "DB": {
-              "input_locate_ms": 215,
-              "fill_submit_ms": 3653,
-              "wait_response_ms": 30747,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3763
-            },
-            "QW": {
-              "input_locate_ms": 102,
-              "fill_submit_ms": 4808,
-              "wait_response_ms": 35780,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 4361
-            },
-            "GPT": {
-              "input_locate_ms": 386,
-              "fill_submit_ms": 9395,
-              "wait_response_ms": 11512,
-              "detection_overhead_ms": 0,
-              "copy_find_ms": 3748
-            }
-          }
-        },
-        "effective_baselines": {
-          "DB": 7631,
-          "DS": 2853,
-          "GPT": 13529,
-          "KM": 5190,
-          "QW": 9271
+          "DB": 117950,
+          "GM": 177782
         }
       }
     }

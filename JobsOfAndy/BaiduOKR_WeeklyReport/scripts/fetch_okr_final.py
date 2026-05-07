@@ -2188,7 +2188,7 @@ def generate_team_weekly_v10(reports):
     V10生成团队周报 - 严格按照MY_ID的结构和STAFF_IDS顺序合并
     保留完整的标题内容
     """
-    
+
     # 收集所有成员的数据 - 按照STAFF_IDS顺序
     all_part1 = []
     all_metrics = {
@@ -2196,24 +2196,41 @@ def generate_team_weekly_v10(reports):
         '主要项目': [],
         '下周重点工作': []
     }
-    
+
     # 1. 首先找到MY_ID的报告作为基准
     my_report = None
     for report in reports:
         if report.get('id') == MY_ID:
             my_report = report
             break
-    
+
     if not my_report:
         iprint(f"  [警告] 未找到基准员工 {MY_ID} 的周报，将使用第一个报告作为基准")
         my_report = reports[0] if reports else None
-    
+
     if not my_report:
         return None
-    
+
     # 获取基准员工的OKR结构（保留完整标题）
     base_okr_structure = my_report.get('content', {}).get('part2_okr_structure', [])
-    dprint(f"\n  [基准] 使用 {MY_ID} 的OKR结构作为模板")
+
+    # ===== FALLBACK: 若MY_ID的OKR为空，使用第一个有OKR结构的成员 =====
+    fallback_used = False
+    if not base_okr_structure:
+        iprint(f"  [警告] 基准员工 {MY_ID} 的OKR结构为空，尝试使用其他成员的OKR作为模板")
+        for report in reports:
+            if report.get('id') == MY_ID:
+                continue
+            alt_okr = report.get('content', {}).get('part2_okr_structure', [])
+            if alt_okr:
+                base_okr_structure = alt_okr
+                fallback_name = report.get('name', report.get('id'))
+                iprint(f"  [Fallback] 使用 {fallback_name} 的OKR结构作为模板")
+                fallback_used = True
+                break
+
+    if not fallback_used:
+        dprint(f"\n  [基准] 使用 {MY_ID} 的OKR结构作为模板")
     
     # 创建合并用的本周工作映射 (O_id -> KR_id -> [weekly_work_items])
     weekly_work_map = {}

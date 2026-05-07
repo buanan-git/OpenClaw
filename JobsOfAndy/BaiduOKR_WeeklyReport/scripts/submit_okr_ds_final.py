@@ -222,7 +222,7 @@ def get_week_filename_suffix(weeks_ago=0):
     end_day = sunday.day  # 周日的日期
     
     # 按指定格式拼接（年份.月.日-月.日）
-    return f"{year}.{start_month}.{start_day}-{end_month}.{end_day}.llm"
+    return f"{year}.{start_month}.{start_day}-{end_month}.{end_day}"
 
 def get_target_week_report_filename(weeks_ago=0):
     """获取要填报的目标周报文件名"""

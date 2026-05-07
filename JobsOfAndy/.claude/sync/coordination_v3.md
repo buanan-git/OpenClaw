@@ -728,3 +728,82 @@ cc4qa 在每次 `test_done` 事件中**必须**包含以下 **4 个分析模块*
 | 6 | token 文件误删 | 未定义 | ✅ check_signal.py 自动初始化默认 token |
 | 7 | qa 测试中用户想干预 | 困难（脚本在跑） | ✅ 直接与 cc4qa 对话，AI 可响应 |
 | 8 | testing 状态卡死 | `testing_c_passed` 死锁 | ✅ 30分钟→TIMEOUT(qa续期或放弃)，45分钟→FORCE_DONE(硬截止底线防守) |
+
+---
+
+## 13. Token 交接规程（强制 — 每次交接时执行）
+
+### 13.1 基本原则
+
+> **2026-05-07 用户强制规则**: 实例**拿到 Token** → 必须阅读 V3 方案文档，列出自己接下来需要做的任务清单，并按清单执行；实例**释放 Token** → 必须检查是否已经完成任务清单，且需要再次阅读 V3 方案文档，检查是否还有遗漏的任务需要补充执行。此规则适用于所有 token 交接场景，不得跳过。
+
+每次实例**拿到或释放 token 控制权时**，必须按以下规程执行，确保不遗漏职责：
+
+**拿到 Token（获得控制权 → 开始工作）：**
+1. **阅读 V3 方案** — 读取 `coordination_v3.md`（本文件），重新确认状态机流转规则、角色职责和权限边界
+2. **加载任务清单** — 使用 `TaskCreate`/`TaskList` 将当前 cycle 的待办事项加载进会话，依赖关系清晰
+3. **核对当前状态** — 读取 `token.json` + `check_signal.py` 输出，确认状态与信号一致
+4. **查阅 communication.log** — 读取最新上下文，了解对方最近操作
+
+**释放 Token（交回控制权 → 结束工作）：**
+1. **检查任务清单** — 逐一确认所有任务项是否已完成（TaskList 中无 pending/in_progress 遗留）
+2. **阅读 V3 方案** — 重新读取 `coordination_v3.md`，对照当前 cycle 的角色职责清单，检查是否有遗漏任务需要补充执行
+3. **最终状态确认** — 读取 `token.json`，确认状态已正确流转到下一状态（dev→code_ready / qa→test_done）
+4. **更新 communication.log** — 确保已追加当前 cycle 的交接事件
+
+**Why:** 多轮迭代后，AI 容易丢失上下文、遗忘未完成任务或混淆角色边界。强制规程确保每次交接都是"冷启动"——不依赖前序会话的记忆，完全基于当前文件状态决策。"释放时回检"防止任务完成一半就交回 token 导致 cycle 残缺。
+
+### 13.2 cc4dev 收到 DONE 信号的完整流程
+
+```
+check_signal.py → DONE cycle=N
+  │
+  ├─ [拿到 Token] ──────────────────────────────
+  ├─ Step 0a: 读取 coordination_v3.md（重新确认状态机规则）
+  ├─ Step 0b: 加载任务清单（TaskCreate + 设置依赖）
+  ├─ Step 0c: 读取 token.json 确认 turn=dev, status=test_done
+  ├─ Step 0d: 读取 communication.log 了解 qa 的分析结果
+  │
+  ├─ [核心工作] ──────────────────────────────
+  ├─ §5.1 Step 8: 查阅 → 分析 → 决策 → 开发
+  │
+  ├─ [释放 Token] ──────────────────────────────
+  ├─ Step 9a: 检查任务清单 — 逐一确认所有任务已完成
+  ├─ Step 9b: 重新读取 coordination_v3.md 对照角色职责检查是否有遗漏
+  ├─ Step 9c: 确认 token 已正确流转（dev → code_ready）
+  ├─ Step 9d: 确认 communication.log 已追加交接事件
+  │
+  └─ 结束本轮
+```
+
+### 13.3 cc4qa 收到 TRIGGER 信号的流程
+
+```
+check_signal.py → TRIGGER cycle=N
+  │
+  ├─ Step 0a: 读取 coordination_v3.md（重新确认状态机规则）
+  ├─ Step 0b: 加载任务清单（TaskCreate + 设置依赖）
+  ├─ Step 0c: 读取 token.json 确认 turn=qa, status=code_ready
+  ├─ Step 0d: 读取 communication.log 了解 dev 的 test_mode 和改动
+  │
+  └─ 继续 §5.1 Step 1-7: 锁状态 → build → smoke → UAT → 分析 → comm log → test_done
+```
+
+### 13.4 任务清单要求
+
+每次加载的任务清单必须包含：
+
+| # | 任务 | 说明 |
+|---|------|------|
+| 1 | 阅读 V3 方案 + 加载任务清单 | ✅ 本身就是第一个任务 |
+| 2 | 处理当前信号 | DONE→分析/TRIGGER→测试/TIMEOUT→处理 |
+| 3 | 核心工作 | 开发/测试/分析等 |
+| 4 | 报告与文档 | 战略总结报告 + INDEX.md 更新 |
+| 5 | 基础设施检查 | cron 状态、token 一致性 |
+| 6 | 下一轮交接 | code_ready/test_done 提交 |
+
+### 13.5 治理
+
+- 本规程是 token 交接的**强制前置条件**，不得跳过
+- 如果 AI 发现自己没有任务清单（TaskList 为空或过时），必须先创建再执行任何操作
+- 本规程更新须经用户确认
