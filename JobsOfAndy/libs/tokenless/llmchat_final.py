@@ -4771,76 +4771,97 @@ class DoubaoHandler(BaseHandler):
                             static_text = (text + " " + title + " " + aria + " " + class_name).lower()
                             has_copy_static = any(k in static_text for k in copy_keywords)
 
-                            # 仅在静态属性未命中时才 hover 获取 tooltip（1s/次，很慢）
+                            # 仅在静态属性未命中时才获取 tooltip
                             tooltip_text = ""
                             if not has_copy_static:
                                 try:
-                                    # 先移除可能的高亮
-                                    await self.page.evaluate("""
-                                        () => {
-                                            const labels = document.querySelectorAll('[id^="highlight-label-"]');
-                                            labels.forEach(label => label.remove());
+                                    # C68: 通过 aria-describedby 直接读取 Radix UI tooltip（O(1)，跳过 hover）
+                                    # Doubao 各按钮有 aria-describedby="radix-:rbX:" 指向预渲染 tooltip 元素
+                                    desc_tooltip = await elem.evaluate("""(btn) => {
+                                        const descId = btn.getAttribute('aria-describedby');
+                                        if (descId) {
+                                            const el = document.getElementById(descId);
+                                            if (el) return el.textContent || el.innerText || '';
                                         }
-                                    """)
+                                        // 备用: 检查 data-state="open" 的 tooltip
+                                        const openTip = document.querySelector('[role="tooltip"][data-state="open"]');
+                                        if (openTip) return openTip.textContent || '';
+                                        return '';
+                                    }""")
+                                    if desc_tooltip:
+                                        tooltip_text = desc_tooltip
+                                        eprint(f"    [aria-describedby] {desc_tooltip}")
+                                except Exception:
+                                    pass
 
-                                    # 鼠标悬浮
-                                    await elem.hover(timeout=2000)
-                                    await asyncio.sleep(0.3)  # 原1s，已有静态属性时完全跳过
+                                if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
+                                    try:
+                                        # aria-describedby 未命中 → 走 hover 路径
+                                        # 先移除可能的高亮
+                                        await self.page.evaluate("""
+                                            () => {
+                                                const labels = document.querySelectorAll('[id^="highlight-label-"]');
+                                                labels.forEach(label => label.remove());
+                                            }
+                                        """)
+                                        # 鼠标悬浮（timeout=1000: 2000→1000节省~7s/次）
+                                        await elem.hover(timeout=1000)
+                                        await asyncio.sleep(0.15)  # DB hover路径优化: 0.3→0.15，Radix UI tooltip 足够
 
-                                    # 获取悬浮提示（多种方式）
-                                    # 方法1: 通过 evaluate 获取可能的提示元素
-                                    tooltip_text = await self.page.evaluate("""() => {
-                                        // 查找常见的提示元素
-                                        const selectors = [
-                                            '[role="tooltip"]',
-                                            '.tooltip',
-                                            '[class*="tooltip"]',
-                                            '[class*="Tooltip"]',
-                                            '.semi-tooltip',
-                                            '.ant-tooltip',
-                                            'div[class*="popover"]',
-                                            'div[class*="Popover"]'
-                                        ];
+                                        # 获取悬浮提示（多种方式）
+                                        # 方法1: 通过 evaluate 获取可能的提示元素
+                                        tooltip_text = await self.page.evaluate("""() => {
+                                            // 查找常见的提示元素
+                                            const selectors = [
+                                                '[role="tooltip"]',
+                                                '.tooltip',
+                                                '[class*="tooltip"]',
+                                                '[class*="Tooltip"]',
+                                                '.semi-tooltip',
+                                                '.ant-tooltip',
+                                                'div[class*="popover"]',
+                                                'div[class*="Popover"]'
+                                            ];
 
-                                        for (const selector of selectors) {
-                                            const tooltips = document.querySelectorAll(selector);
-                                            for (const tip of tooltips) {
-                                                if (tip.offsetParent !== null) {
-                                                    const text = tip.textContent || tip.innerText || '';
-                                                    if (text.trim()) {
-                                                        return text.trim();
+                                            for (const selector of selectors) {
+                                                const tooltips = document.querySelectorAll(selector);
+                                                for (const tip of tooltips) {
+                                                    if (tip.offsetParent !== null) {
+                                                        const text = tip.textContent || tip.innerText || '';
+                                                        if (text.trim()) {
+                                                            return text.trim();
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        return '';
-                                    }""")
+                                            return '';
+                                        }""")
 
-                                    # 方法2: 如果没找到，尝试从元素属性获取
-                                    if not tooltip_text:
-                                        # 检查鼠标悬浮后属性是否变化
-                                        new_title = await elem.get_attribute('title') or ""
-                                        new_aria = await elem.get_attribute('aria-label') or ""
+                                        # 方法2: 如果没找到，尝试从元素属性获取
+                                        if not tooltip_text:
+                                            # 检查鼠标悬浮后属性是否变化
+                                            new_title = await elem.get_attribute('title') or ""
+                                            new_aria = await elem.get_attribute('aria-label') or ""
 
-                                        if new_title and new_title != title:
-                                            tooltip_text = new_title
-                                        elif new_aria and new_aria != aria:
-                                            tooltip_text = new_aria
+                                            if new_title and new_title != title:
+                                                tooltip_text = new_title
+                                            elif new_aria and new_aria != aria:
+                                                tooltip_text = new_aria
 
-                                    # 方法3: 尝试从父元素获取提示
-                                    if not tooltip_text:
-                                        parent = await elem.evaluateHandle('el => el.parentElement')
-                                        if parent:
-                                            parent_title = await parent.get_attribute('title') or ""
-                                            parent_aria = await parent.get_attribute('aria-label') or ""
-                                            if parent_title:
-                                                tooltip_text = parent_title
-                                            elif parent_aria:
-                                                tooltip_text = parent_aria
+                                        # 方法3: 尝试从父元素获取提示
+                                        if not tooltip_text:
+                                            parent = await elem.evaluateHandle('el => el.parentElement')
+                                            if parent:
+                                                parent_title = await parent.get_attribute('title') or ""
+                                                parent_aria = await parent.get_attribute('aria-label') or ""
+                                                if parent_title:
+                                                    tooltip_text = parent_title
+                                                elif parent_aria:
+                                                    tooltip_text = parent_aria
 
-                                except Exception as e:
-                                    eprint(f"    悬浮提示获取失败: {e}")
-                                    tooltip_text = ""
+                                    except Exception as e:
+                                        eprint(f"    悬浮提示获取失败: {e}")
+                                        tooltip_text = ""
 
                             # 调试输出
                             eprint(f"\n  [候选元素] 位置: ({box['x']:.0f}, {box['y']:.0f}) 距离: {distance:.0f}px")
