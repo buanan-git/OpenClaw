@@ -1278,13 +1278,13 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     no_change_count = 0
     # Cycle 18+: 平台级 stable_required 差异化
     # CD:8（C65: 14→8, C57豁免修复后DOM微调不再触发false reset, 2.4s窗口足够）
-    # DS/KM/GPT/DB:8（流式稳定），QW:8（answerItem[-1]修复后基线干净）
+    # DS/KM/GPT/DB:8（流式稳定），QW:6（C81: 8→6, 1.8s窗口, detection 4,909ms→预期~4,300ms）
     # Cycle 37: DS 8→6（DS 流式稳定，0.3s×6=1.8s窗口足够，减少~0.9s detection_overhead）
     _domain_stable = {
         'claude.ai': 8,  # C65: 14→8（C57 豁免后 DOM 微调不再 reset，2.4s 窗口足够）
         'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
         'tongyi.aliyun.com': 6,
-        'doubao.com': 8,
+        'doubao.com': 6,  # C81: 8→6 (1.8s窗口, QW detection_overhead 4,187-5,960ms平均~4,909ms→预期~4,300ms)
         'kimi.com': 8,  # C56: 6→8 回退（C55 确认 8→6 无收益 -0.3%）
         'chatgpt.com': 8,
         'deepseek.com': 6,  # Cycle 49: 9→6 基础值（1.2s窗口，短prompt快速退出），长内容在循环内动态升至12
