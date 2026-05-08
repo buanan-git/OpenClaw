@@ -1960,3 +1960,43 @@ token=dev/test_done cycle=77
 **建议**: cycle+1 修复 python_vs_java 残留问题 — 增加二次匹配机制或特定选择器兜底。
 
 token=dev/test_done cycle=77
+
+---
+## Cycle 78 — code_ready
+
+**ts:** 2026-05-09T02:09
+**from:** dev
+**event:** code_ready
+**cycle:** 78
+**test_mode:** normal
+
+**C77 遗留问题**: QW python_vs_java copy_find 17,613ms (长度比阈值×2过严回退全量 UI 链)
+
+### 变更 A: 死代码替换 — 通用文本提取 (Edit 1)
+
+- 47 份 win-log 零匹配验证确认 C75/C77 的 4 个选择器在 QW DOM 完全不匹配
+- 改用 evaluate 批量提取页面所有含长文本的 div(~80ms)，取最后 3 个
+- 命中跳过容器扫描+Markdown 级联(5-30s)，短/中/长 prompt 均适用
+- 不再依赖特定 CSS 类名，对 DOM 结构变化免疫
+
+### 变更 B: Markdown下拉多候选重试 (Edit 2)
+
+- 原单候选模式: 找到一个候选→点击→假阳性→5-30s cascade fallback 链
+- 新策略: 收集至多 3 个候选(SVG特征+小尺寸+第2个cursor-pointer+aria-haspopup)，逐一尝试
+- 每次尝试 ~1-2s(点击→检测菜单→找复制为Markdown→读剪贴板)，独立 ClipboardLock
+- 候选1失败→Escape关闭菜单→候选2→候选3，任一成功即返回
+- 全部失败才回退全量扫描，远优于原单候选假阳性后的 5-30s 等待
+
+### 风险
+
+- 低: 通用文本提取失败(页面无div或所有div尺寸不满足阈值)仍回退原逻辑
+- 低: 多候选重试在全部候选都假阳性时回退全量扫描，不产生新失败
+
+### 预期
+
+- python_vs_java copy_find: 17,613ms → ~1-3s (通用文本提取~80ms → 多候选~1-2s)
+- climate_change copy_find: 保持 ~6s 或更优
+- 短 prompt copy_find: 维持 ~5-7s
+- 其他平台: 无变更，预期持平
+
+token=qa/code_ready cycle=78
