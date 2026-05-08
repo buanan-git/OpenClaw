@@ -5186,6 +5186,14 @@ class KimiHandler(BaseHandler):
         iprint(f"\n[{self.platform_name}] 开始查找复制按钮...")
         _find_start = time.time()
 
+        # ===== Step 0: 预复制内容快速路径（O(1)，跳过所有 DOM 查找）=====
+        # wait_for_page_stable_streaming 已在主流程保存响应内容
+        pre_content = getattr(self, '_pre_copied_content', None)
+        if pre_content:
+            iprint(f"  [预复制] ✅ 快速路径: {len(pre_content)} 字符")
+            iprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（预复制命中）")
+            return await self.page.locator('body').first
+
         # 获取输入框位置，定义统一约束
         input_box = None
         if input_element:
@@ -5272,47 +5280,37 @@ class KimiHandler(BaseHandler):
         except Exception:
             pass
 
-        # ===== 方式A: 直接通过 svg[name="Copy"] 定位（倒序+首次命中即返回）=====
+        # ===== 方式A（最优）: JS 直接定位最后一个 segment-assistant 的复制按钮 =====
+        # 替换原 Playwright .all() + 3N×CDP round-trip（N=历史消息数，60K+ chars 时 30+）
+        # 单次 page.evaluate，在最新响应容器内定位 svg[name="Copy"]
         try:
-            copy_svgs = await self.page.locator('svg[name="Copy"]').all()
-            if copy_svgs:
-                ki_candidates = []
-                for svg in copy_svgs:
-                    try:
-                        svg_box = await svg.bounding_box()
-                        if not svg_box:
-                            continue
-                        cx = svg_box['x'] + svg_box['width'] / 2
-                        cy = svg_box['y'] + svg_box['height'] / 2
-                        if input_box and not (ki_x_min <= cx <= ki_x_max and ki_y_min <= cy <= ki_y_max):
-                            continue
-                        if not await svg.is_visible(timeout=50):
-                            continue
-                        in_assistant = await svg.evaluate(
-                            'el => !!el.closest("[class*=\\"segment-assistant\\"]")')
-                        if not in_assistant:
-                            continue
-                        ki_candidates.append({'svg': svg, 'cx': cx, 'cy': cy})
-                    except Exception:
-                        continue
-                if ki_candidates:
-                    # Y 最大（最靠下=最新消息），同 Y 按 X 升序（第一个是复制按钮）
-                    ki_candidates.sort(key=lambda b: (-b['cy'], b['cx']))
-                    best_svg = ki_candidates[0]['svg']
-                    best_cx, best_cy = ki_candidates[0]['cx'], ki_candidates[0]['cy']
-                    parent = best_svg.locator('xpath=ancestor::div[contains(@class,"icon-button")][1]')
-                    if await parent.count() > 0 and await parent.is_visible(timeout=50):
-                        box = await parent.bounding_box()
-                        if box:
-                            iprint(f"  [OK] 找到复制按钮（方式A）: X={box['x']:.0f}, Y={box['y']:.0f}")
-                            iprint(f"  [性能] 方式A耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                            return parent
-                    else:
-                        iprint(f"  [OK] 找到复制按钮(svg，方式A): X={best_cx:.0f}, Y={best_cy:.0f}")
+            btn_handle = await self.page.evaluate_handle(f"""() => {{
+                const all = document.querySelectorAll('[class*="segment-assistant"]');
+                if (!all.length) return null;
+                const last = all[all.length - 1];
+                const svgs = last.querySelectorAll('svg[name="Copy"]');
+                for (const svg of svgs) {{
+                    const rect = svg.getBoundingClientRect();
+                    if (rect.width === 0) continue;
+                    const cx = rect.left + rect.width / 2;
+                    const cy = rect.top + rect.height / 2;
+                    if (cx >= {ki_x_min or 0} && cx <= {ki_x_max or 9999} && cy >= {ki_y_min or 0} && cy <= {ki_y_max or 99999}) {{
+                        const iconBtn = svg.closest('[class*="icon-button"]');
+                        return iconBtn || svg;
+                    }}
+                }}
+                return null;
+            }}""")
+            if btn_handle:
+                btn = btn_handle.as_element()
+                if btn:
+                    box = await btn.bounding_box()
+                    if box:
+                        iprint(f"  [OK] 找到复制按钮（方式A·JS）: X={box['x']:.0f}, Y={box['y']:.0f}")
                         iprint(f"  [性能] 方式A耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                        return best_svg
+                        return btn
         except Exception as e:
-            iprint(f"  [方式A] svg[name=Copy] 查找失败: {e}")
+            iprint(f"  [方式A] JS evaluate 失败: {e}")
 
         # ===== 方式B: 通过操作栏 class 定位（加坐标验证）=====
         try:
