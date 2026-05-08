@@ -4662,46 +4662,13 @@ class DoubaoHandler(BaseHandler):
             eprint(f"  [JS直接] 失败: {e}")
         eprint(f"  [性能] 豆包JS直接定位耗时: {(time.time()-_t)*1000:.0f}ms（未命中，走完整扫描）")
 
-        # ===== 第三步补充（JS语义查询）：在约束范围内找含 copy 关键词的 button，无需 hover =====
-        _t = time.time()
-        try:
-            js_semantic_elem = await self.page.evaluate_handle(f"""() => {{
-                const xMin = {db_x_min}, xMax = {db_x_max};
-                const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
-                const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
-                const all = [...document.querySelectorAll('button')];
-                for (let i = all.length - 1; i >= 0; i--) {{
-                    const btn = all[i];
-                    const r = btn.getBoundingClientRect();
-                    if (r.width < 5 || r.height < 5) continue;
-                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                    if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) continue;
-                    const combined = [
-                        btn.textContent || '',
-                        btn.getAttribute('aria-label') || '',
-                        btn.getAttribute('title') || '',
-                        btn.getAttribute('class') || ''
-                    ].join(' ').toLowerCase();
-                    if (copyKeywords.some(k => combined.includes(k))) return btn;
-                }}
-                return null;
-            }}""")
-            if js_semantic_elem:
-                js_sem_btn = js_semantic_elem.as_element()
-                if js_sem_btn:
-                    js_sem_box = await js_sem_btn.bounding_box()
-                    if js_sem_box:
-                        eprint(f"  [JS语义] ✅ 命中: X={js_sem_box['x']:.0f}, Y={js_sem_box['y']:.0f}")
-                        eprint(f"  [性能] 豆包JS语义查询耗时: {(time.time()-_t)*1000:.0f}ms（命中）")
-                        self.copy_finder.history.update_cache(js_sem_btn, js_sem_box)
-                        # Cycle 20: 从JS元素生成选择器缓存
-                        _db_sem_sel = await js_sem_btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
-                        if _db_sem_sel and _db_sem_sel != 'button.':
-                            self._db_last_selector = _db_sem_sel
-                        return js_sem_btn
-        except Exception as e:
-            eprint(f"  [JS语义] 失败: {e}")
-        eprint(f"  [性能] 豆包JS语义查询耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
+        # ===== 第三步补充已移除（与 JS 直接定位冗余，C73 精简）=====
+
+        # C73: 累计超时守卫 — 前 4 步已耗 >25s 则放弃全量扫描
+        _elapsed = (time.time() - _find_start) * 1000
+        if _elapsed > 25000:
+            eprint(f"  [超时守卫] 前序查找已耗 {_elapsed:.0f}ms > 25s，放弃全量扫描")
+            return None
 
         try:
             # input_box 已在上方获取，直接使用统一约束
@@ -4717,17 +4684,13 @@ class DoubaoHandler(BaseHandler):
 
             eprint(f"  [搜索区域] X=[{search_area['x_min']:.0f},{search_area['x_max']:.0f}], Y=[{search_area['y_min']:.0f},{search_area['y_max']:.0f}]")
 
-            # 豆包特有的复制按钮选择器（只保留 button 标签，非 button 元素无法被点击）
+            # 豆包特有的复制按钮选择器（C73精简版：移除冗余低效选择器，保留最有效的5个）
             doubao_selectors = [
                 'button[class*="copy"]',
                 'button[class*="Copy"]',
                 'button[aria-label*="copy"]',
                 'button[title*="复制"]',
-                'button:has(svg)',
-                'button.w-fit',
-                'button.rounded-4',
-                'button.flex.cursor-pointer',
-                'button',  # 最后兜底：所有 button（坐标约束已过滤）
+                'button:has(svg)',  # 兜底：带图标的 button（坐标约束已过滤）
             ]
             
             # 收集左上方区域的所有可能按钮
@@ -4796,38 +4759,7 @@ class DoubaoHandler(BaseHandler):
 
                                 if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
                                     try:
-                                        # C69: aria-describedby 惰性渲染 → JS pointerenter 触发 Radix UI
-                                        # Radix UI tooltip 在 pointerenter 前不渲染到 DOM（惰性渲染）
-                                        # Playwright hover actionability 检查对此类按钮可能超时
-                                        # 改用 JS 事件直接触发，绕过 Playwright 可操作性检查
-                                        _desc_id = await elem.get_attribute('aria-describedby')
-                                        if _desc_id:
-                                            await elem.evaluate("""(btn) => {
-                                                btn.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
-                                                btn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
-                                            }""")
-                                            await asyncio.sleep(0.3)  # 等待 React/Radix UI 渲染 tooltip
-                                            _js_tip = await self.page.evaluate("""(descId) => {
-                                                const el = document.getElementById(descId);
-                                                if (el) return el.textContent || el.innerText || '';
-                                                const openTip = document.querySelector('[role="tooltip"][data-state="open"]');
-                                                if (openTip) return openTip.textContent || '';
-                                                return '';
-                                            }""", _desc_id)
-                                            if _js_tip and any(k in _js_tip.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
-                                                tooltip_text = _js_tip
-                                                eprint(f"    [JS pointerenter] {_js_tip}")
-                                            # 清理: 关闭 tooltip
-                                            await elem.evaluate("""(btn) => {
-                                                btn.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
-                                                btn.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
-                                            }""")
-                                    except Exception as e:
-                                        eprint(f"    [JS pointerenter] 失败: {e}")
-
-                                if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
-                                    try:
-                                        # 以上未命中 → 走 Playwright hover 路径（降级）
+                                        # C73: 直接 Playwright hover（移除 C69 JS pointerenter 300ms 开销）
                                         # 先移除可能的高亮
                                         await self.page.evaluate("""
                                             () => {
@@ -4835,12 +4767,9 @@ class DoubaoHandler(BaseHandler):
                                                 labels.forEach(label => label.remove());
                                             }
                                         """)
-                                        # 鼠标悬浮（C68: timeout 2000→1000；C70: force=True 绕过 actionability 检查）
-                                        # Radix UI tooltip trigger 按钮可能因 CSS 动画/pointer-events 处理
-                                        # 导致 Playwright actionability 检查超时（~7-10s/候选）
-                                        # force=True 跳过可见性/稳定性/pointer-events 检查，直接执行 hover
-                                        await elem.hover(timeout=1000, force=True)
-                                        await asyncio.sleep(0.15)  # DB hover路径优化: 0.3→0.15
+                                        # 鼠标悬浮（C73: 移除 force=True，使用标准 hover 2000ms 超时）
+                                        await elem.hover(timeout=2000)
+                                        await asyncio.sleep(0.15)
 
                                         # 获取悬浮提示（多种方式）
                                         # 方法1: 通过 evaluate 获取可能的提示元素
@@ -4971,17 +4900,7 @@ class DoubaoHandler(BaseHandler):
                 except Exception:
                     pass
                 return btn
-                    # # 调试模式需要用户确认，非调试模式自动选择
-                    # if DEBUG:
-                    #     resp = input(f"\n 调试模式{DEBUG}   是否使用此按钮？(y/n/q-退出): ").strip().lower()
-                    #     if resp == 'y':
-                    #         return button
-                    #     elif resp == 'q':
-                    #         return None
-                    # else:
-                    #     # 非调试模式自动选择第一个检测到的复制按钮
-                    #     return button
-            
+
             eprint(f"\n  [信息] 未找到合适的复制按钮")
             eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（未命中）")
             return None
