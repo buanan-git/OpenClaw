@@ -4670,244 +4670,87 @@ class DoubaoHandler(BaseHandler):
             eprint(f"  [超时守卫] 前序查找已耗 {_elapsed:.0f}ms > 25s，放弃全量扫描")
             return None
 
+        # ===== 第五步（JS全量扫描）：单次 page.evaluate() 完成所有候选扫描、语义过滤、排序 =====
+        # C79: 替代原 Playwright 逐元素 CDP 调用（N×bounding_box + N×is_visible + N×text_content +
+        #   N×get_attribute×4 + N×evaluate + N×hover+sleep → 10-20s）
+        #   改为单次 page.evaluate() 在浏览器内完成全部扫描，仅返回最终元素（~80ms）
+        _t = time.time()
         try:
-            # input_box 已在上方获取，直接使用统一约束
-            eprint(f"  [输入框位置] ({input_box['x']:.0f}, {input_box['y']:.0f}) 大小: {input_box['width']:.0f}x{input_box['height']:.0f}")
+            js_elem = await self.page.evaluate_handle(f"""() => {{
+                const xMin = {db_x_min}, xMax = {db_x_max};
+                const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
+                const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
 
-            # 统一搜索区域（复用已定义的 db_x_min/db_x_max/db_y_min/db_y_max）
-            search_area = {
-                'x_min': db_x_min,
-                'x_max': db_x_max,
-                'y_min': db_y_min,
-                'y_max': db_y_max,
-            }
+                const allButtons = document.querySelectorAll('button');
+                const candidates = [];
 
-            eprint(f"  [搜索区域] X=[{search_area['x_min']:.0f},{search_area['x_max']:.0f}], Y=[{search_area['y_min']:.0f},{search_area['y_max']:.0f}]")
+                for (const btn of allButtons) {{
+                    const r = btn.getBoundingClientRect();
+                    if (r.width < 5 || r.height < 5) continue;
 
-            # 豆包特有的复制按钮选择器（C73精简版：移除冗余低效选择器，保留最有效的5个）
-            doubao_selectors = [
-                'button[class*="copy"]',
-                'button[class*="Copy"]',
-                'button[aria-label*="copy"]',
-                'button[title*="复制"]',
-                'button:has(svg)',  # 兜底：带图标的 button（坐标约束已过滤）
-            ]
-            
-            # 收集左上方区域的所有可能按钮
-            area_buttons = []
-            
-            for selector in doubao_selectors:
-                try:
-                    elements = await self.page.locator(selector).all()
-                    for elem in reversed(elements):  # 倒序：最后=最新消息
-                        # 先用 bounding_box（无 timeout）做区域过滤，避免 N×100ms 累积
-                        box = await elem.bounding_box()
-                        if not box:
-                            continue
+                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+                    if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) continue;
 
-                        # 不在区域内直接跳过，不调 is_visible（省去 N×100ms）
-                        cx = box['x'] + box['width'] / 2
-                        cy = box['y'] + box['height'] / 2
-                        if not (search_area['x_min'] <= cx <= search_area['x_max'] and
-                                search_area['y_min'] <= cy <= search_area['y_max']):
-                            continue
+                    // 基础可见性检查
+                    if (btn.offsetParent === null) continue;
+                    const style = window.getComputedStyle(btn);
+                    if (style.visibility === 'hidden') continue;
+                    if (parseFloat(style.opacity) === 0) continue;
 
-                        if not await elem.is_visible(timeout=100):
-                            continue
-                            
-                        # 计算到输入框左上角的距离
-                        btn_center_x = box['x'] + box['width']/2
-                        btn_center_y = box['y'] + box['height']/2
-                        distance = ((btn_center_x - input_box['x'])**2 + 
-                                   (btn_center_y - input_box['y'])**2)**0.5
+                    // 收集静态属性
+                    const text = (btn.textContent || '').trim();
+                    const ariaLabel = btn.getAttribute('aria-label') || '';
+                    const title = btn.getAttribute('title') || '';
+                    const cls = btn.getAttribute('class') || '';
+                    let combined = (text + ' ' + ariaLabel + ' ' + title + ' ' + cls).toLowerCase();
 
-                        # 获取元素信息用于判断
-                        try:
-                            # 尝试获取所有可能的提示信息
-                            text = await elem.text_content() or ""
-                            title = await elem.get_attribute('title') or ""
-                            aria = await elem.get_attribute('aria-label') or ""
-                            class_name = await elem.get_attribute('class') or ""
+                    // 通过 aria-describedby 读取 tooltip（O(1)，无需 hover）
+                    let tooltipText = '';
+                    const descId = btn.getAttribute('aria-describedby');
+                    if (descId) {{
+                        const tipEl = document.getElementById(descId);
+                        if (tipEl) tooltipText = tipEl.textContent || tipEl.innerText || '';
+                    }}
+                    combined += ' ' + tooltipText.toLowerCase();
 
-                            # 优先用静态属性判断（避免 hover+sleep 的开销）
-                            copy_keywords = ['复制', 'copy', '拷贝', 'content_copy', 'copy-icon', '📋', '⎘']
-                            static_text = (text + " " + title + " " + aria + " " + class_name).lower()
-                            has_copy_static = any(k in static_text for k in copy_keywords)
+                    const isCopy = copyKeywords.some(k => combined.includes(k));
 
-                            # 仅在静态属性未命中时才获取 tooltip
-                            tooltip_text = ""
-                            if not has_copy_static:
-                                try:
-                                    # C68: 通过 aria-describedby 直接读取 Radix UI tooltip（O(1)，跳过 hover）
-                                    # Doubao 各按钮有 aria-describedby="radix-:rbX:" 指向预渲染 tooltip 元素
-                                    desc_tooltip = await elem.evaluate("""(btn) => {
-                                        const descId = btn.getAttribute('aria-describedby');
-                                        if (descId) {
-                                            const el = document.getElementById(descId);
-                                            if (el) return el.textContent || el.innerText || '';
-                                        }
-                                        // 备用: 检查 data-state="open" 的 tooltip
-                                        const openTip = document.querySelector('[role="tooltip"][data-state="open"]');
-                                        if (openTip) return openTip.textContent || '';
-                                        return '';
-                                    }""")
-                                    if desc_tooltip:
-                                        tooltip_text = desc_tooltip
-                                        eprint(f"    [aria-describedby] {desc_tooltip}")
-                                except Exception:
-                                    pass
+                    candidates.push({{ cx, cy, rx: r.left, isCopy, btn }});
+                }}
 
-                                if not tooltip_text or not any(k in tooltip_text.lower() for k in ['复制', 'copy', '拷贝', 'content_copy']):
-                                    try:
-                                        # C73: 直接 Playwright hover（移除 C69 JS pointerenter 300ms 开销）
-                                        # 先移除可能的高亮
-                                        await self.page.evaluate("""
-                                            () => {
-                                                const labels = document.querySelectorAll('[id^="highlight-label-"]');
-                                                labels.forEach(label => label.remove());
-                                            }
-                                        """)
-                                        # 鼠标悬浮（C73: 移除 force=True，使用标准 hover 2000ms 超时）
-                                        await elem.hover(timeout=2000)
-                                        await asyncio.sleep(0.15)
+                if (!candidates.length) return null;
 
-                                        # 获取悬浮提示（多种方式）
-                                        # 方法1: 通过 evaluate 获取可能的提示元素
-                                        tooltip_text = await self.page.evaluate("""() => {
-                                            // 查找常见的提示元素
-                                            const selectors = [
-                                                '[role="tooltip"]',
-                                                '.tooltip',
-                                                '[class*="tooltip"]',
-                                                '[class*="Tooltip"]',
-                                                '.semi-tooltip',
-                                                '.ant-tooltip',
-                                                'div[class*="popover"]',
-                                                'div[class*="Popover"]'
-                                            ];
+                // 优先 isCopy，按 Y 降序 X 升序
+                const pool = candidates.filter(c => c.isCopy);
+                if (!pool.length) return null;
 
-                                            for (const selector of selectors) {
-                                                const tooltips = document.querySelectorAll(selector);
-                                                for (const tip of tooltips) {
-                                                    if (tip.offsetParent !== null) {
-                                                        const text = tip.textContent || tip.innerText || '';
-                                                        if (text.trim()) {
-                                                            return text.trim();
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            return '';
-                                        }""")
+                pool.sort((a, b) => {{
+                    if (Math.abs(a.cy - b.cy) > 5) return b.cy - a.cy;
+                    return a.cx - b.cx;
+                }});
 
-                                        # 方法2: 如果没找到，尝试从元素属性获取
-                                        if not tooltip_text:
-                                            # 检查鼠标悬浮后属性是否变化
-                                            new_title = await elem.get_attribute('title') or ""
-                                            new_aria = await elem.get_attribute('aria-label') or ""
-
-                                            if new_title and new_title != title:
-                                                tooltip_text = new_title
-                                            elif new_aria and new_aria != aria:
-                                                tooltip_text = new_aria
-
-                                        # 方法3: 尝试从父元素获取提示
-                                        if not tooltip_text:
-                                            parent = await elem.evaluateHandle('el => el.parentElement')
-                                            if parent:
-                                                parent_title = await parent.get_attribute('title') or ""
-                                                parent_aria = await parent.get_attribute('aria-label') or ""
-                                                if parent_title:
-                                                    tooltip_text = parent_title
-                                                elif parent_aria:
-                                                    tooltip_text = parent_aria
-
-                                    except Exception as e:
-                                        eprint(f"    悬浮提示获取失败: {e}")
-                                        tooltip_text = ""
-
-                            # 调试输出
-                            eprint(f"\n  [候选元素] 位置: ({box['x']:.0f}, {box['y']:.0f}) 距离: {distance:.0f}px")
-                            if text.strip():
-                                eprint(f"    文本: {text[:50]}")
-                            if title:
-                                eprint(f"    title: {title}")
-                            if aria:
-                                eprint(f"    aria-label: {aria}")
-                            if class_name:
-                                eprint(f"    class: {class_name[:80]}")
-                            if tooltip_text:
-                                eprint(f"    [悬浮提示] {tooltip_text}")
-
-                            # 综合判断是否为复制按钮
-                            all_text = (text + " " + title + " " + aria + " " + tooltip_text).lower()
-                            copy_keywords = ['复制', 'copy', '拷贝', 'content_copy', 'copy-icon', '📋', '⎘']
-
-                            is_copy = any(keyword in all_text for keyword in copy_keywords)
-
-                            if is_copy:
-                                eprint(f"    [OK] 检测到复制关键词!")
-
-                            area_buttons.append({
-                                'button': elem,
-                                'distance': distance,
-                                'box': box,
-                                'is_copy': is_copy,
-                                'tooltip': tooltip_text
-                            })
-
-                        except Exception as e:
-                            eprint(f"    获取元素信息失败: {e}")
-                            continue
-
-                except Exception as e:
-                    continue
-
-            if not area_buttons:
-                eprint("  [信息] 左上方区域未找到任何按钮")
-                return None
-
-            # 按 Y 降序（最靠下=最新消息），同 Y 按 X 升序（从左到右，第一个是复制按钮）
-            area_buttons.sort(key=lambda x: (-x['box']['y'], x['box']['x']))
-
-            eprint(f"\n  在左上方区域找到 {len(area_buttons)} 个按钮")
-            copy_buttons = [b for b in area_buttons if b['is_copy']]
-            eprint(f"  其中疑似复制按钮: {len(copy_buttons)} 个")
-
-            # 优先选 is_copy=True 中 Y 最大（最靠下=最新消息）的按钮
-            if copy_buttons:
-                best = copy_buttons[0]  # 已按 Y 降序 X 升序，第一个即最靠下最左
-                btn = best['button']
-                # 确保返回的是 <button> 元素：若当前元素非 button，向上找祖先 button
-                try:
-                    tag = await btn.evaluate('el => el.tagName.toLowerCase()')
-                    if tag != 'button':
-                        ancestor = btn.locator('xpath=ancestor::button[1]')
-                        if await ancestor.count() > 0:
-                            btn = ancestor
-                            box = await btn.bounding_box()
-                            if box:
-                                eprint(f"  [选中] 已升级到祖先 button: X={box['x']:.0f}, Y={box['y']:.0f}")
-                except Exception:
-                    pass
-                eprint(f"  [选中] is_copy 最靠下按钮 Y={best['box']['y']:.0f}, 悬浮提示: {best.get('tooltip','')}")
-                eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（命中）")
-                # Cycle 20: 从选中按钮生成选择器缓存
-                try:
-                    _db_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
-                    if _db_sel and _db_sel != 'button.':
-                        self._db_last_selector = _db_sel
-                except Exception:
-                    pass
-                return btn
-
-            eprint(f"\n  [信息] 未找到合适的复制按钮")
-            eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（未命中）")
-            return None
-
+                // 取 Y 最大行中 X 最小的按钮（=最新响应中的复制按钮）
+                const maxY = pool[0].cy;
+                const sameRow = pool.filter(c => Math.abs(c.cy - maxY) <= 5);
+                return sameRow[0].btn;
+            }}""")
+            if js_elem:
+                btn = js_elem.as_element()
+                if btn:
+                    box = await btn.bounding_box()
+                    if box:
+                        eprint(f"  [JS全量] ✅ 命中: X={box['x']:.0f}, Y={box['y']:.0f}")
+                        eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（JS全量命中）")
+                        self.copy_finder.history.update_cache(btn, box)
+                        # 缓存选择器
+                        _db_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
+                        if _db_sel and _db_sel != 'button.':
+                            self._db_last_selector = _db_sel
+                        return btn
         except Exception as e:
-            eprint(f"  [错误] 查找复制按钮失败: {e}")
-            return None
+            eprint(f"  [JS全量] 失败: {e}")
+        eprint(f"  [性能] JS全量扫描耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
+        return None
 
 
 # ==================== Kimi Handler ====================
