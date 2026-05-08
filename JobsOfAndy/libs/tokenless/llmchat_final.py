@@ -6107,6 +6107,34 @@ class QianwenHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [滚动] 千问滚动失败（忽略）: {e}")
 
+        # ===== Cycle 75: 快速 DOM 提取 — 历史+缓存双失效时跳过 UI 链 =====
+        # 当 DOM 重渲染导致历史坐标+缓存选择器同时失效时，后续 UI 交互链
+        # (Markdown 下拉→复制按钮→页面级查找) 必然全部失败，每步 5-10s 累积 ~30-50s。
+        # 在进入容器扫描前先用 4 个核心选择器快速尝试 DOM 文本提取（~600ms 最坏情况）。
+        current_prompt = getattr(self, '_current_prompt', '') or ''
+        fast_dom_selectors = [
+            '[class*="answerItem"]',
+            '[class*="chatItem"]',
+            '[class*="messageItem"]',
+            '[class*="response"]',
+        ]
+        for sel in fast_dom_selectors:
+            try:
+                last = self.page.locator(sel).last
+                text = await last.inner_text(timeout=150)
+                if text and len(text.strip()) > 20:
+                    if current_prompt and (text.strip() == current_prompt.strip() or text.strip().startswith(current_prompt.strip())):
+                        continue
+                    self._pre_copied_content = text
+                    iprint(f"  [快速DOM] ✅ 从 {sel} 提取响应: {len(text)} 字符")
+                    iprint(f"  [性能] 快速DOM提取耗时: {(time.time()-_find_start)*1000:.0f}ms (跳过完整 UI 链)")
+                    try:
+                        return await self.page.locator('body').first
+                    except:
+                        return None
+            except Exception:
+                continue
+
         # ===== 1. 找到最新的响应容器（先 bounding_box 坐标过滤，再 is_visible）=====
         response_container = None
 
@@ -6126,7 +6154,6 @@ class QianwenHandler(BaseHandler):
         ]
 
         # 获取当前 prompt（用于排除用户消息容器）
-        current_prompt = getattr(self, '_current_prompt', '') or ''
         prompt_preview = current_prompt[:50] if current_prompt else ''
 
         iprint("  [步骤1] 查找响应容器...")
