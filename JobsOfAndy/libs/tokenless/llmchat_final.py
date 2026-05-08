@@ -6111,7 +6111,10 @@ class QianwenHandler(BaseHandler):
         # 当 DOM 重渲染导致历史坐标+缓存选择器同时失效时，后续 UI 交互链
         # (Markdown 下拉→复制按钮→页面级查找) 必然全部失败，每步 5-10s 累积 ~30-50s。
         # 在进入容器扫描前先用 4 个核心选择器快速尝试 DOM 文本提取（~600ms 最坏情况）。
+        # Cycle 77: 修复 — 用 .all() 反向遍历而非 .last（.last 返回用户消息容器，
+        # startswith 跳过后无兜底），用长度比替代纯 startswith 排除。
         current_prompt = getattr(self, '_current_prompt', '') or ''
+        prompt_len = len(current_prompt.strip()) if current_prompt else 0
         fast_dom_selectors = [
             '[class*="answerItem"]',
             '[class*="chatItem"]',
@@ -6120,18 +6123,24 @@ class QianwenHandler(BaseHandler):
         ]
         for sel in fast_dom_selectors:
             try:
-                last = self.page.locator(sel).last
-                text = await last.inner_text(timeout=150)
-                if text and len(text.strip()) > 20:
-                    if current_prompt and (text.strip() == current_prompt.strip() or text.strip().startswith(current_prompt.strip())):
-                        continue
-                    self._pre_copied_content = text
-                    iprint(f"  [快速DOM] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                    iprint(f"  [性能] 快速DOM提取耗时: {(time.time()-_find_start)*1000:.0f}ms (跳过完整 UI 链)")
-                    try:
-                        return await self.page.locator('body').first
-                    except:
-                        return None
+                elements = await self.page.locator(sel).all()
+                # 反向遍历：最新响应可能不是最后一个 DOM 元素（用户消息在更后）
+                for elem in reversed(elements):
+                    text = await elem.inner_text(timeout=150)
+                    text_len = len(text.strip()) if text else 0
+                    if text_len > 20:
+                        # 用长度比判断：响应文本应显著长于 prompt（≥2×），而非纯 startswith
+                        # 因为 QW 可能先回显用户问题（"对比Python和Java的..."）
+                        if prompt_len > 0 and text_len < prompt_len * 2 and (text.strip() == current_prompt.strip() or text.strip().startswith(current_prompt.strip())):
+                            iprint(f"  [快速DOM] ⏭️ 跳过疑似用户消息 ({text_len} chars ≈ prompt)")
+                            continue
+                        self._pre_copied_content = text
+                        iprint(f"  [快速DOM] ✅ 从 {sel} 提取响应: {len(text)} 字符")
+                        iprint(f"  [性能] 快速DOM提取耗时: {(time.time()-_find_start)*1000:.0f}ms (跳过完整 UI 链)")
+                        try:
+                            return await self.page.locator('body').first
+                        except:
+                            return None
             except Exception:
                 continue
 
