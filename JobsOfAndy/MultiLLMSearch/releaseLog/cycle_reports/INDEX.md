@@ -63,6 +63,7 @@
 | **75** | **2026-05-08** | **FORCE_DONE** ⛔ | **—** | QW copy_find 快速 DOM 提取 — 4 核心选择器快速 DOM 文本提取(~600ms 最坏情况)替代 ~30-50s UI 链。UAT 未完成 (FORCE_DONE 底线防守, QA 自 17:12 锁 testing 超 112min)。 | **FORCE_DONE** — UAT 未完成，重交为 C76 |
 | **76** | **2026-05-08** | **96.3% (52/54)** | **skipped** | C76 = C75 代码零变更重交验证。QW copy_find 快速 DOM 提取部分有效: 短 prompt 4/6 恢复正常(4,359-7,163ms)✅, 中 prompt 2/6 仍严重(python_vs_java 33,300ms/climate_change 36,834ms)。DB python_vs_java copy_find 75,089ms 新增离群(+401%)。DS/KM nlp_history 长 prompt 输入退化(30-50s)。详细分析见 cycle75_analysis_report.md（C75/C76 共用）。 | **test_done** — QW fix 部分有效, 建议 cycle+1 增强中 prompt 重试+二次匹配机制 |
 | **77** | **2026-05-08** | **98.1% (53/54)** | **skipped** | QW copy_find `.all()` 反向遍历 + 长度比验证: climate_change -83.5% ✅🏆, python_vs_java -47.1% ⚠️(阈值过严). 7p total 117,085ms(-21.1% vs C76). 唯一失败: GM ai_intro stale signal(已知问题). 详细分析见 cycle77_analysis_report.md. | **test_done** — QW fix 部分有效, 建议 cycle+1 放宽长度比阈值 |
+| **78** | **2026-05-09** | **code_ready** | **⏳** | QW copy_find 两项修复: ①死代码替换—通用文本提取(~80ms)替代4个零匹配选择器, ②Markdown下拉多候选重试(至多3个,各~1-2s)替代单候选假阳性→5-30s fallback链. 预期: python_vs_java 17,613ms→~1-3s, climate_change 保持~6s. 其他平台无变更. | **code_ready** — 等待 cc4qa C78 测试 |
 
 ---
 
