@@ -60,6 +60,7 @@
 | **72** | **2026-05-08** | **92.6% (50/54)** | **6/6** | C70(e29fe7d)最优版本重建基线: DB copy_find~58s avg主瓶颈, GM timeout×1(平台)+DB error×1(copy DOM重渲染), content_too_short×2(GPT/CD) | **test_done** — 基线重建完成 |
 | **73** | **2026-05-08** | **ABANDONED** ×2 — 构建中断 | **—** | DB copy_find 精简重构：两次 QA 均失败（首次 Step4 构建中断，重交后仅 1/54 完成即停止）。构建在 dev 环境已验证通过。**已重交为 cycle=74** | **resubmit→cycle=74** |
 | **74** | **2026-05-08** | **96.3% (52/54)** | **skipped** | DB copy_find 精简重构验证通过: 有效基线 22,286ms vs C72 88,077ms (**-74.7%**)。DB copy_find avg ~15,700ms vs ~58,000ms (**-73.0%**)。QW 严重退化 29,475ms(+26.3% vs C72) — 两中 prompt copy_find 异常(50,680ms/35,431ms)，非本轮代码引入。CD travel_plan do 32,691ms 异常(预存问题)。**dev 16:10 强制 test_done时 QA UAT 尚未完成，实际 16:33 完成。** | **VERIFIED** ✅ — DB copy_find 精简重构验证通过 |
+| **75** | **2026-05-08** | **code_ready** | **—** | QW copy_find 快速 DOM 提取 — 历史+缓存失效后跳过 ~30-50s UI 链，直接 DOM 提取(预期 copy_find 50,680ms→~1s)。 | **code_ready** — 等待 QA 测试 |
 
 ---
 
