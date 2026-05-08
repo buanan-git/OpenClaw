@@ -40,6 +40,10 @@ CANONICAL_DEV_PROMPT = """运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/chec
   2. 加载任务清单（TaskCreate/TaskList）
 未完成上述两步不得执行任何操作。
 
+【强制读盘】token.json 信息只能从 check_signal.py 输出中的 TOKEN= 行获取，
+不得额外使用 Read 工具读取 token.json（Read 工具有文件缓存，读到的是过期内容）。
+核对 token 时使用本输出中的 TOKEN 数据即可。
+
 【角色验证】读取环境变量 CLAUDE_ROLE。如果不是 "dev"，立即跳过本轮不做任何操作。
 你必须是 cc4dev（开发实例）才处理以下逻辑：
 
@@ -61,6 +65,10 @@ CANONICAL_QA_PROMPT = """运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check
   1. 读 coordination_v3.md 确认状态机规则和角色职责
   2. 加载任务清单（TaskCreate/TaskList）
 未完成上述两步不得执行任何操作。
+
+【强制读盘】token.json 信息只能从 check_signal.py 输出中的 TOKEN= 行获取，
+不得额外使用 Read 工具读取 token.json（Read 工具有文件缓存，读到的是过期内容）。
+核对 token 时使用本输出中的 TOKEN 数据即可。
 
 【角色验证】读取环境变量 CLAUDE_ROLE。如果不是 "qa"，立即跳过本轮不做任何操作。
 你必须是 cc4qa（测试分析实例）才处理以下逻辑：
@@ -175,9 +183,13 @@ if __name__ == "__main__":
     status = token.get("status", "working")
     cycle = token.get("cycle", 1)
 
+    # 输出 token 原文（AI 直接读此输出，无需再 Read token.json 避免缓存）
+    token_raw = json.dumps(token, ensure_ascii=False)
+
     # ── 状态判定 ──
     if turn == "qa" and status == "code_ready":
         print(f"TRIGGER cycle={cycle}")
+        print(f"TOKEN={token_raw}")
     elif turn == "qa" and status == "testing":
         ts_str = token.get("ts", "")
         if ts_str:
@@ -185,14 +197,19 @@ if __name__ == "__main__":
                 elapsed = (datetime.now() - datetime.fromisoformat(ts_str)).total_seconds()
                 if elapsed > TESTING_HARD_TIMEOUT_MINUTES * 60:
                     print(f"FORCE_DONE cycle={cycle}")
+                    print(f"TOKEN={token_raw}")
                     exit(0)
                 if elapsed > TESTING_TIMEOUT_MINUTES * 60:
                     print(f"TIMEOUT cycle={cycle} elapsed={int(elapsed)}")
+                    print(f"TOKEN={token_raw}")
                     exit(0)
             except Exception:
                 pass
         print(f"SKIP (testing cycle={cycle})")
+        print(f"TOKEN={token_raw}")
     elif turn == "dev" and status == "test_done":
         print(f"DONE cycle={cycle}")
+        print(f"TOKEN={token_raw}")
     else:
         print(f"SKIP ({turn}/{status} cycle={cycle})")
+        print(f"TOKEN={token_raw}")
