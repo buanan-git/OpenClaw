@@ -6107,42 +6107,44 @@ class QianwenHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [滚动] 千问滚动失败（忽略）: {e}")
 
-        # ===== Cycle 75: 快速 DOM 提取 — 历史+缓存双失效时跳过 UI 链 =====
-        # 当 DOM 重渲染导致历史坐标+缓存选择器同时失效时，后续 UI 交互链
-        # (Markdown 下拉→复制按钮→页面级查找) 必然全部失败，每步 5-10s 累积 ~30-50s。
-        # 在进入容器扫描前先用 4 个核心选择器快速尝试 DOM 文本提取（~600ms 最坏情况）。
-        # Cycle 77: 修复 — 用 .all() 反向遍历而非 .last（.last 返回用户消息容器，
-        # startswith 跳过后无兜底），用长度比替代纯 startswith 排除。
+        # ===== Cycle 78: 快速文本提取 — 原C75选择器不匹配QW DOM(死代码)，改用通用文本提取 =====
+        # 原 4 个选择器[answerItem/chatItem/messageItem/response]在 QW 页面零匹配。
+        # 改用 evaluate 批量获取页面所有含长文本的 div，取最后几个（最新响应）。
+        # 耗时 ~80ms，命中可跳过整个容器扫描+Markdown级联(5-30s)。
         current_prompt = getattr(self, '_current_prompt', '') or ''
         prompt_len = len(current_prompt.strip()) if current_prompt else 0
-        fast_dom_selectors = [
-            '[class*="answerItem"]',
-            '[class*="chatItem"]',
-            '[class*="messageItem"]',
-            '[class*="response"]',
-        ]
-        for sel in fast_dom_selectors:
-            try:
-                elements = await self.page.locator(sel).all()
-                # 反向遍历：最新响应可能不是最后一个 DOM 元素（用户消息在更后）
-                for elem in reversed(elements):
-                    text = await elem.inner_text(timeout=150)
-                    text_len = len(text.strip()) if text else 0
-                    if text_len > 20:
-                        # 用长度比判断：响应文本应显著长于 prompt（≥2×），而非纯 startswith
-                        # 因为 QW 可能先回显用户问题（"对比Python和Java的..."）
-                        if prompt_len > 0 and text_len < prompt_len * 2 and (text.strip() == current_prompt.strip() or text.strip().startswith(current_prompt.strip())):
-                            iprint(f"  [快速DOM] ⏭️ 跳过疑似用户消息 ({text_len} chars ≈ prompt)")
-                            continue
-                        self._pre_copied_content = text
-                        iprint(f"  [快速DOM] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                        iprint(f"  [性能] 快速DOM提取耗时: {(time.time()-_find_start)*1000:.0f}ms (跳过完整 UI 链)")
+        try:
+            text_blocks = await self.page.evaluate("""(minChars) => {
+                const divs = document.querySelectorAll('div');
+                const results = [];
+                const seen = new Set();
+                for (const d of divs) {
+                    if (seen.has(d.parentElement)) continue;
+                    const t = (d.textContent || '').trim();
+                    const effective = t.replace(/\\s+/g, ' ');
+                    if (effective.length > minChars) {
+                        const rect = d.getBoundingClientRect();
+                        if (rect.width > 200 && rect.height > 30) {
+                            results.push(effective);
+                            seen.add(d);
+                        }
+                    }
+                }
+                return results.slice(-3);
+            }""", max(200, prompt_len * 2))
+            if text_blocks:
+                for block in reversed(text_blocks):
+                    if prompt_len > 0 and (block == current_prompt.strip() or block.startswith(current_prompt.strip())):
+                        continue
+                    if len(block) > 50:
+                        self._pre_copied_content = block
+                        iprint(f"  [快速DOM] ✅ 通用文本提取: {len(block)} 字符")
                         try:
                             return await self.page.locator('body').first
                         except:
                             return None
-            except Exception:
-                continue
+        except Exception:
+            pass
 
         # ===== 1. 找到最新的响应容器（先 bounding_box 坐标过滤，再 is_visible）=====
         response_container = None
@@ -6547,174 +6549,187 @@ class QianwenHandler(BaseHandler):
                 iprint("  [下拉] 未找到操作栏元素")
                 return None
 
-            # ===== 找到下拉箭头 =====
-            dropdown_trigger = None
+            # ===== Cycle 78: 收集下拉箭头候选（最多3个），逐个尝试 =====
+            # 原代码只找一个候选，如果选错（假阳性）则 cascade 到 5-30s 的 fallback 链。
+            # 新策略：收集多个候选，逐个快速尝试，任一成功即返回（每次尝试 ~1-2s）。
+            dropdown_candidates = []
 
             # 方式A：遍历 cursor-pointer，找含下拉特征的小元素
             for i, div in enumerate(copy_divs):
+                if len(dropdown_candidates) >= 3:
+                    break
                 try:
                     if not await div.is_visible(timeout=300):
                         continue
                     box = await div.bounding_box()
                     if not box or box['x'] < 250:
                         continue
-                    # 谨慎增量 v1.1.3：增加 Y 约束，防止选中历史消息的下拉箭头
                     if max_y is not None and box['y'] > max_y:
                         continue
                     inner_html = await div.inner_html()
                     lower_html = inner_html.lower()
-                    # 下拉箭头特征：含三角/箭头SVG，或尺寸很小
                     if any(kw in lower_html for kw in ['arrow', 'dropdown', 'expand', 'chevron',
                                                         'caret', 'polyline', 'triangle',
                                                         'm7.41', 'm16.59', 'rotate']):
-                        dropdown_trigger = div
-                        iprint(f"  [下拉] 通过SVG特征找到下拉箭头 (第{i}个)")
-                        break
-                    # 宽度很小（< 30px）的按钮可能是下拉箭头
-                    if box['width'] < 30 and box['height'] < 30:
-                        dropdown_trigger = div
-                        iprint(f"  [下拉] 通过小尺寸找到下拉箭头 (第{i}个, {box['width']:.0f}x{box['height']:.0f})")
-                        break
+                        dropdown_candidates.append((div, f"SVG特征(第{i}个)"))
+                        iprint(f"  [下拉] 候选#{len(dropdown_candidates)}: SVG特征(第{i}个)")
+                    elif box['width'] < 30 and box['height'] < 30:
+                        dropdown_candidates.append((div, f"小尺寸({box['width']:.0f}x{box['height']:.0f},第{i}个)"))
+                        iprint(f"  [下拉] 候选#{len(dropdown_candidates)}: 小尺寸(第{i}个)")
                 except:
                     continue
 
-            # 方式B：第1个是复制图标，第2个通常是下拉箭头
-            if not dropdown_trigger and len(copy_divs) >= 2:
+            # 方式B：第2个 cursor-pointer 通常为下拉箭头
+            if len(dropdown_candidates) < 3 and len(copy_divs) >= 2:
                 candidate = copy_divs[1]
                 try:
                     if await candidate.is_visible(timeout=300):
                         box = await candidate.bounding_box()
                         if box and box['x'] > 250:
-                            # 谨慎增量 v1.1.3：增加 Y 约束，防止选中历史消息的下拉箭头
                             if max_y is not None and box['y'] > max_y:
                                 pass
                             else:
-                                dropdown_trigger = candidate
-                                iprint(f"  [下拉] 使用第2个 cursor-pointer 作为下拉箭头")
+                                dropdown_candidates.append((candidate, "第2个cursor-pointer"))
+                                iprint(f"  [下拉] 候选#{len(dropdown_candidates)}: 第2个cursor-pointer")
                 except:
                     pass
 
             # 方式C：查找 aria-haspopup 或 dropdown 类
-            if not dropdown_trigger:
+            if len(dropdown_candidates) < 3:
                 try:
                     dd = locator_root.locator('[aria-haspopup], [class*="dropdown"], [class*="Dropdown"]').first
                     if await dd.is_visible(timeout=500):
-                        dropdown_trigger = dd
-                        iprint(f"  [下拉] 通过 aria-haspopup 找到下拉触发器")
+                        dropdown_candidates.append((dd, "aria-haspopup"))
+                        iprint(f"  [下拉] 候选#{len(dropdown_candidates)}: aria-haspopup")
                 except:
                     pass
 
-            if not dropdown_trigger:
-                iprint("  [下拉] 未找到下拉箭头")
+            if not dropdown_candidates:
+                iprint("  [下拉] 未找到下拉箭头候选")
                 return None
+            else:
+                iprint(f"  [下拉] 共 {len(dropdown_candidates)} 个候选，依次尝试...")
 
-            # 基线 v1.1.1 修复：保存下拉箭头坐标，供下次历史命中快速定位
-            try:
-                dd_box = await dropdown_trigger.bounding_box()
-                if dd_box:
-                    self.copy_finder.history.save(
-                        dd_box['x'] + dd_box['width']/2,
-                        dd_box['y'] + dd_box['height']/2,
-                        platform='QW'
-                    )
-            except Exception:
-                pass
+            # ===== Cycle 78: 多候选逐个尝试 =====
+            # 对每个候选：点击→检测菜单→找复制为Markdown→读剪贴板。任一成功即返回。
+            # 候选1失败（假阳性）→关闭菜单→候选2→候选3。全部失败才 return None。
+            # 每次尝试 ~1-2s，远优于单候选失败后的 5-30s cascade fallback 链。
+            menu_selectors = [
+                'text=复制为Markdown',
+                'text=复制为 Markdown',
+                ':text("复制为Markdown")',
+                '[role="menuitem"]:has-text("Markdown")',
+                '[class*="menu"] >> text=Markdown',
+                '[class*="Menu"] >> text=Markdown',
+                '[role="menu"] >> text=Markdown',
+                'li:has-text("Markdown")',
+            ]
 
-            # ===== 点击下拉箭头并立即查找菜单项 =====
-            # 获取跨进程剪贴板锁，整个"清空→点击→等待→读取"作为原子操作
-            iprint("[剪贴板锁] 等待获取剪贴板互斥锁（下拉Markdown）...")
-            ClipboardLock.acquire(timeout=60)
-            iprint("[剪贴板锁] 已获取剪贴板互斥锁")
-            try:
+            clipboard_content = None
+            for cand_idx, (cand_div, cand_label) in enumerate(dropdown_candidates):
+                iprint(f"  [下拉] 尝试候选#{cand_idx+1}/{len(dropdown_candidates)} ({cand_label})...")
+
+                # 保存坐标（成功的候选供下次历史命中）
                 try:
-                    pyperclip.copy('')
-                except Exception as clip_err:
-                    iprint(f"  [警告] 清空剪贴板失败: {clip_err}，继续尝试...")
-                await dropdown_trigger.click()
-                iprint("  [下拉] 已点击下拉箭头，等待菜单...")
+                    dd_box = await cand_div.bounding_box()
+                    if dd_box:
+                        self.copy_finder.history.save(
+                            dd_box['x'] + dd_box['width']/2,
+                            dd_box['y'] + dd_box['height']/2,
+                            platform='QW'
+                        )
+                except Exception:
+                    pass
 
-                # 在页面级查找"复制为Markdown"菜单项（定义在轮询前，供轮询检测使用）
-                menu_selectors = [
-                    'text=复制为Markdown',
-                    'text=复制为 Markdown',
-                    ':text("复制为Markdown")',
-                    '[role="menuitem"]:has-text("Markdown")',
-                    '[class*="menu"] >> text=Markdown',
-                    '[class*="Menu"] >> text=Markdown',
-                    '[role="menu"] >> text=Markdown',
-                    'li:has-text("Markdown")',
-                ]
+                # 获取剪贴板锁（整个点击→菜单→读取为原子操作）
+                iprint("[剪贴板锁] 等待获取剪贴板互斥锁...")
+                ClipboardLock.acquire(timeout=60)
+                iprint("[剪贴板锁] 已获取")
+                try:
+                    try:
+                        pyperclip.copy('')
+                    except Exception as clip_err:
+                        iprint(f"  [警告] 清空剪贴板失败: {clip_err}")
 
-                # 轮询等待下拉菜单出现（替代固定0.8s，通常~150ms即可出现）
-                menu_ready = False
-                for _ in range(10):
-                    await asyncio.sleep(0.1)
-                    for sel in menu_selectors[:3]:
+                    await cand_div.click()
+                    iprint(f"  [下拉] 已点击候选#{cand_idx+1}，等待菜单...")
+
+                    # 轮询等待菜单出现
+                    menu_ready = False
+                    for _ in range(10):
+                        await asyncio.sleep(0.1)
+                        for sel in menu_selectors[:3]:
+                            try:
+                                if await self.page.locator(sel).first.is_visible(timeout=50):
+                                    menu_ready = True
+                                    break
+                            except:
+                                continue
+                        if menu_ready:
+                            break
+                    if not menu_ready:
+                        await asyncio.sleep(0.3)
+
+                    # 找"复制为Markdown"菜单项
+                    md_option = None
+                    for sel in menu_selectors:
                         try:
-                            if await self.page.locator(sel).first.is_visible(timeout=50):
-                                menu_ready = True
+                            option = self.page.locator(sel).first
+                            if await option.is_visible(timeout=800):
+                                md_option = option
+                                iprint(f"  [下拉] 候选#{cand_idx+1} 找到菜单项: {sel}")
                                 break
                         except:
                             continue
-                    if menu_ready:
-                        break
-                if not menu_ready:
-                    await asyncio.sleep(0.3)  # 保险等待
 
-                md_option = None
-                for sel in menu_selectors:
-                    try:
-                        option = self.page.locator(sel).first
-                        if await option.is_visible(timeout=800):
-                            md_option = option
-                            iprint(f"  [下拉] 找到菜单项: {sel}")
+                    if not md_option:
+                        iprint(f"  [下拉] 候选#{cand_idx+1} 未找到菜单项，关闭菜单")
+                        await self.page.keyboard.press("Escape")
+                        await asyncio.sleep(0.3)
+                        continue  # 试下一个候选
+
+                    # 点击"复制为Markdown"
+                    await md_option.click()
+                    iprint(f"  [下拉] 候选#{cand_idx+1} 已点击'复制为Markdown'")
+
+                    # 轮询读取剪贴板
+                    content = None
+                    for _ in range(10):
+                        await asyncio.sleep(0.2)
+                        c = pyperclip.paste()
+                        if c and c.strip():
+                            content = c
                             break
-                    except:
+
+                    if content and len(content.strip()) > 0:
+                        current_prompt = getattr(self, '_current_prompt', '') or ''
+                        if current_prompt and content.strip() == current_prompt.strip():
+                            iprint("  [下拉] 警告：读取到的是用户prompt，可能是并发冲突")
+                            await asyncio.sleep(0.5)
+                            content = pyperclip.paste()
+                            if content and content.strip() == current_prompt.strip():
+                                iprint("  [下拉] 仍然是用户prompt，放弃")
+                                content = None
+                                continue
+
+                        if current_prompt and len(content.strip()) < len(current_prompt.strip()) * 0.5:
+                            iprint(f"  [下拉] 警告：内容({len(content)}字符)比prompt短很多")
+
+                        iprint(f"  [下拉] ✅ 候选#{cand_idx+1} 成功: {len(content)} 字符")
+                        clipboard_content = content
+                        break  # 成功，退出候选循环
+                    else:
+                        iprint(f"  [下拉] 候选#{cand_idx+1} 点击后剪贴板为空")
                         continue
+                finally:
+                    ClipboardLock.release()
+                    iprint("[剪贴板锁] 已释放")
 
-                if not md_option:
-                    iprint("  [下拉] 菜单中未找到'复制为Markdown'选项，关闭菜单")
-                    await self.page.keyboard.press("Escape")
-                    await asyncio.sleep(0.3)
-                    return None
+            if clipboard_content:
+                return clipboard_content
 
-                # ===== 立即点击"复制为Markdown"并读取剪贴板 =====
-                await md_option.click()
-                iprint("  [下拉] 已点击'复制为Markdown'")
-
-                # 轮询等待浏览器异步写剪贴板（每200ms检查，有内容立即释放锁）
-                content = None
-                for _ in range(10):  # 最多等2s（10 × 200ms），Cycle 24 回退: 5→10 还原
-                    await asyncio.sleep(0.2)
-                    c = pyperclip.paste()
-                    if c and c.strip():
-                        content = c
-                        break
-
-                if content and len(content.strip()) > 0:
-                    # 验证内容不是用户 prompt（防止并发冲突）
-                    current_prompt = getattr(self, '_current_prompt', '') or ''
-                    if current_prompt and content.strip() == current_prompt.strip():
-                        iprint("  [下拉] 警告：读取到的是用户prompt，可能是并发冲突")
-                        # 重试一次（仍持锁）
-                        await asyncio.sleep(0.5)
-                        content = pyperclip.paste()
-                        if content and content.strip() == current_prompt.strip():
-                            iprint("  [下拉] 仍然是用户prompt，放弃")
-                            return None
-
-                    # 验证内容长度合理（响应通常比 prompt 长）
-                    if current_prompt and len(content.strip()) < len(current_prompt.strip()) * 0.5:
-                        iprint(f"  [下拉] 警告：内容({len(content)}字符)比prompt({len(current_prompt)}字符)短很多，可能是并发冲突")
-
-                    iprint(f"  [下拉] 剪贴板获取成功: {len(content)} 字符")
-                    return content
-                else:
-                    iprint("  [下拉] 点击后剪贴板为空")
-                    return None
-            finally:
-                ClipboardLock.release()
-                iprint("[剪贴板锁] 已释放剪贴板互斥锁（下拉Markdown）")
+            iprint("  [下拉] 所有候选均失败")
+            return None
 
         except Exception as e:
             iprint(f"  [下拉] 复制为Markdown 失败: {e}")
