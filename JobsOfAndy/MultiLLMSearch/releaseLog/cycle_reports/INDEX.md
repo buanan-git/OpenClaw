@@ -53,6 +53,12 @@
 | **58** | **2026-05-06** | **CD 假阳性 ❌ — 实际 48/48 有效通过** | **skipped** | 🚨 **CD 内容假阳性**: 54/54 原始报告 100%，但 CD 结果无效 — `get_page_content()` 缺少 Claude.ai 选择器 `[data-message-author-role="assistant"]`，返回 prompt 文本(72-125字符)而非 LLM 响应。根因: 与 `get_response_length()` 选择器不同步 + 测试框架无内容质量验证。**已修复待提交**: 选择器对齐 + `_assess_content_quality()` 阈值检测。其他平台 48/48 正常✅ | **CORRECTION** — CD 修复效果待 C59 重新验证 |
 | **59** | **2026-05-07** | **94.4% (51/54)** | **skipped** | **CD假阳性修复验证通过**: CD 6/6 内容有效✅无假阳性(之前72-125字符→现在257-3505字符); 首轮有效基线: KM 6.5s最接近5s目标🟡, DS 6.9s, GPT 8.1s, GM 13.6s🔴, CD 14.1s🔴, QW 14.6s🔴, DB 21.9s🔴; 主要瓶颈: DB copy_find 10.8s极端, GM fill_submit 10.5s架构限制, QW copy_find 5.5s, CD detection 6.1s | **test_done** — 54/54 raw pass, 51/54 quality. CD修复已验证, 聚焦GM/DB/QW/CD性能优化 |
 | **60** | **2026-05-07** | **⏳ 待测试** | **⏳** | **GM/DB性能优化**: ① GM fill_input click timeout 5000→2000(预期GM fill_submit 10.5s→~7.5s) ② DB copy_find JS语义优先过滤(copy/复制/content_copy)缩小button候选集O(n)→O(1),无语义命中回退全量(预期DB copy_find 10.8s→~6s). C59基线KM/DS/GPT接近5s目标暂不优化 | **code_ready** — 等待cc4qa C60测试 |
+| **61** | **2026-05-08** | **未执行** | **—** | token状态机测试异常后跳过，直接进入C62 | **skip** |
+| **62** | **2026-05-08** | **53/54 (98.1%)** | **6/6** | DB Chrome进程复用修复: 仅异常退出时杀进程树; 53/54 raw pass, 48/54 quality(CD 5×content_too_short因get_page_content选择器缺失) | **test_done** |
+| **63-70** | **2026-05-08** | **—** | **—** | 基线重建迭代(C70 e29fe7d最优版本): check_interval/stable_required/copy_find优化; C70 DB copy_find hover force=True加速(100s→~38s) | **重建中** |
+| **71** | **2026-05-08** | **88.9% (24/27)** | **3/3** | C19(eb9fb06)回退+backup_libs_git(3786404)重建: 性能退化2.0-4.4x(三项llmchat_final.py优化因gitignore缺失), GM 3/3 timeout(平台). v3流程外执行补录 | **test_done** — 补录记录 |
+| **72** | **2026-05-08** | **92.6% (50/54)** | **6/6** | C70(e29fe7d)最优版本重建基线: DB copy_find~58s avg主瓶颈, GM timeout×1(平台)+DB error×1(copy DOM重渲染), content_too_short×2(GPT/CD) | **test_done** — 基线重建完成 |
+| **73** | **2026-05-08** | **ABANDONED** ×2 — 构建中断 | **—** | DB copy_find 精简重构：两次 QA 均失败（首次 Step4 构建中断，重交后仅 1/54 完成即停止）。构建在 dev 环境已验证通过。**已重交为 cycle=74** | **resubmit→cycle=74** |
 
 ---
 
