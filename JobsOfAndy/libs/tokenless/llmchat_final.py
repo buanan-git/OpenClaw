@@ -9180,8 +9180,9 @@ class GeminiHandler(BaseHandler):
     async def fill_input(self, input_element, text):
         """Gemini 输入框填写 - DOM 直接插入优先，剪贴板粘贴为回退
 
-        Gemini rich-textarea (contenteditable div) 支持 execCommand('insertText')，
-        优先使用 DOM 方式避免 ClipboardLock 阻塞事件循环（最坏 ~6s）。
+        Cycle 86: 移除 tag_name 白名单检查，对任意元素类型优先尝试 execCommand('insertText')。
+        自定义元素（如 rich-textarea）常内嵌 contenteditable，execCommand 可直接生效。
+        验证阈值放宽至 30%/10chars，减少因页面排版差异导致的假阴性回退。
         DOM 失败时回退到剪贴板粘贴（原逻辑）。
         """
         self._current_prompt = text
@@ -9197,24 +9198,23 @@ class GeminiHandler(BaseHandler):
                     await self.page.evaluate("el => el.focus()", input_element)
             await asyncio.sleep(0.2)
 
-            # 方式A: DOM 直接插入（无锁，不阻塞事件循环）
+            # 方式A: DOM 直接插入优先（无锁，不阻塞事件循环）
             dom_ok = False
             try:
-                is_editable = await input_element.evaluate("el => el.isContentEditable")
+                # 先尝试 fill() (对 textarea/input 最可靠)
                 tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
-                if is_editable or tag_name == 'div':
-                    await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
-                elif tag_name in ('textarea', 'input'):
+                if tag_name in ('textarea', 'input'):
                     await input_element.fill(text, timeout=5000)
                 else:
-                    raise Exception(f"unsupported tag: {tag_name}")
+                    # execCommand('insertText') 对 contenteditable 和自定义元素(如 rich-textarea)有效
+                    await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
                 # 验证
                 await asyncio.sleep(0.1)
                 try:
                     v = await input_element.input_value()
                 except Exception:
                     v = await input_element.text_content() or ""
-                if v and len(v.strip()) >= len(text) * 0.5:
+                if v and len(v.strip()) >= max(len(text) * 0.3, 10):
                     iprint(f"  [Gemini] DOM 插入验证通过 ({len(v.strip())} chars)")
                     dom_ok = True
             except Exception as e:
