@@ -100,7 +100,7 @@ class NodeTiming:
 
 # 浏览器复用 — 固定远程调试端口，跨进程共享浏览器实例
 BROWSER_DEBUG_PORT = 9333
-BROWSER_PORT_FILE = Path(__file__).parent.parent.parent / ".claude" / "sync" / "uat_browser_port.txt"
+BROWSER_PORT_FILE = Path(__file__).parent.parent / "sync" / "uat_browser_port.txt"
 
 # Web 模式测试的7个平台
 WEB_MODE_PLATFORMS = ["DS", "KM", "CD", "DB", "QW", "GPT", "GM"]

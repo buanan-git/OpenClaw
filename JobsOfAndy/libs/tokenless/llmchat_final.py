@@ -4465,6 +4465,25 @@ class DoubaoHandler(BaseHandler):
         iprint(f"  [OK] 自动选择输入框 [1]（共 {len(candidates)} 个候选）")
         return candidates[0]
 
+    async def fill_input(self, input_element, text):
+        """豆包输入框填写 - JS evaluate 优先绕过 Playwright actionability 检查
+
+        C89 验证: fill_submit 6.1s→3.4s (-44.1%)。DB 的 rich-textarea
+        原生事件监听可识别 InputEvent，无需 Playwright 的 actionability 等待。
+        """
+        self._current_prompt = text
+        try:
+            # 方式A: JS evaluate 直接设值（~50ms，绕过 Playwright 的 scroll/stability 检查）
+            await input_element.evaluate('(el, t) => { el.value = t; el.dispatchEvent(new InputEvent("input", {bubbles: true, cancelable: true, inputType: "insertText", data: t})); el.dispatchEvent(new Event("change", {bubbles: true})); }', text)
+            _v = await input_element.input_value()
+            if _v and len(_v.strip()) >= max(len(text) * 0.3, 10):
+                return True
+        except Exception:
+            pass
+
+        # 方式B: 回退 BaseHandler 标准 fill()
+        await super().fill_input(input_element, text)
+
     async def find_copy_buttons(self, input_element=None, min_y: float = None):
             """查找复制按钮 - 豆包专用版
 
