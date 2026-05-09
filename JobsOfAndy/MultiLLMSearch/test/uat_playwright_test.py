@@ -983,13 +983,27 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
 
     # 清理上一轮残留的 Chrome 进程（避免积累导致 TargetClosedError）
+    # C89: 仅清理测试专用 Chrome 实例（chrome_data_* 目录），不伤及用户个人 Chrome 窗口
     import subprocess
     try:
-        subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"],
-                       capture_output=True, timeout=10)
-        log("已清理残留 Chrome 进程")
+        subprocess.run(
+            ["wmic", "process", "where",
+             "name='chrome.exe' and CommandLine like '%chrome_data%'",
+             "delete"],
+            capture_output=True, timeout=10
+        )
+        log("已清理残留测试 Chrome 进程（chrome_data 实例）")
     except Exception:
-        pass
+        # fallback: wmic 不可用时尝试按端口范围清理（测试端口 9222-9299）
+        try:
+            subprocess.run(
+                ["wmic", "process", "where",
+                 "name='chrome.exe' and CommandLine like '%remote-debugging-port=%'",
+                 "delete"],
+                capture_output=True, timeout=10
+            )
+        except Exception:
+            pass
 
     # 确定 prompt 池
     if prompt_ids:
@@ -1104,11 +1118,15 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                             browser.close()
                         except Exception:
                             pass
-                        # 清理 Chrome 进程后重新创建浏览器和页面
+                        # 清理测试 Chrome 进程（仅 chrome_data 实例，不伤用户个人 Chrome）
                         import subprocess
-                        subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"],
-                                       capture_output=True, timeout=10)
-                        log("  已清理残留 Chrome 进程")
+                        subprocess.run(
+                            ["wmic", "process", "where",
+                             "name='chrome.exe' and CommandLine like '%chrome_data%'",
+                             "delete"],
+                            capture_output=True, timeout=10
+                        )
+                        log("  已清理残留测试 Chrome 进程")
                         browser, _ = launch_or_connect_browser(pw, keep_browser=False, headless=headless)
                         page = find_or_create_page(browser, reuse_tab=False)
                         page.goto(BASE_URL, wait_until="networkidle", timeout=30000)

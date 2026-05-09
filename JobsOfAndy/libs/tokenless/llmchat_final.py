@@ -1329,9 +1329,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             new_content_len = current_length - baseline_length
             print(f"  [等待中] 已加载 {elapsed:.1f}秒, 响应内容长度: {current_length} (新增: {new_content_len}), 稳定次数: {no_change_count}/{stable_required}")
             last_log_time = time.time()
-            # 定期滚动到底，确保懒加载平台（Gemini等）内容全部加载到 DOM
-            # C89: DB 跳过 — DB 是 SPA，scrollTo 触发历史对话懒加载，不断增加 DOM 内容重置稳定计数
-            if not _is_db:
+            # 定期滚动到底，确保懒加载平台内容全部加载到 DOM
+            # C89: DB/GM 跳过 — SPA/Shadow DOM 页面 scrollTo 触发历史懒加载，重置稳定计数
+            if not _is_db and not _is_gm:
                 try:
                     await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                 except Exception:
@@ -2160,15 +2160,7 @@ class BaseHandler:
             is_content_editable = await input_element.evaluate('el => el.isContentEditable')
 
             if tag_name in ['input', 'textarea']:
-                # 标准输入框：直接fill — C89 新增 JS evaluate 优先绕过 actionability 检查
-                # 先尝试 JS evaluate 直接设置 value + 派发事件（~50ms），失败再回退到 fill()
-                try:
-                    await input_element.evaluate('(el, t) => { el.value = t; el.dispatchEvent(new Event("input", {bubbles: true, cancelable: true})); el.dispatchEvent(new Event("change", {bubbles: true})); }', text)
-                    _v = await input_element.input_value()
-                    if _v and len(_v.strip()) >= max(len(text) * 0.3, 10):
-                        return True
-                except Exception:
-                    dprint("  [fill_input] JS evaluate 设置值失败，回退到 fill()")
+                # 标准输入框：直接fill
                 # Cycle 34: 添加timeout→5s，避免Playwright默认30s冻结。
                 # 当 input_element 引用 stale 时，fill() 默认等30s才抛异常，
                 # 超时后回退到 type() 逐字符（不依赖 Playwright 的 actionability check）
@@ -9208,56 +9200,57 @@ class GeminiHandler(BaseHandler):
                     await self.page.evaluate("el => el.focus()", input_element)
             await asyncio.sleep(0.2)
 
-            # 方式A: DOM 直接插入优先（无锁，不阻塞事件循环）
+            # 方式A: execCommand('insertText') — 浏览器原生，触发正确事件
+            # C89+ 简化: 一次尝试 + 验证，失败直接 evaluate 兜底，不再多层 fallback
             dom_ok = False
-            _last_dom_error = None
-            for _gm_retry in range(2):  # 重试一次提高覆盖率（C89: 部分 rich-textarea 首次 execCommand 失败）
-                try:
-                    # 先尝试 fill() (对 textarea/input 最可靠)
-                    tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
-                    if tag_name in ('textarea', 'input'):
-                        await input_element.fill(text, timeout=5000)
-                    else:
-                        # execCommand('insertText') 对 contenteditable 和自定义元素(如 rich-textarea)有效
-                        await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
-                    # 验证
-                    await asyncio.sleep(0.1)
-                    try:
-                        v = await input_element.input_value()
-                    except Exception:
-                        v = await input_element.text_content() or ""
-                    if v and len(v.strip()) >= max(len(text) * 0.3, 10):
-                        iprint(f"  [Gemini] DOM 插入验证通过 ({len(v.strip())} chars)")
-                        dom_ok = True
-                        break
-                except Exception as e:
-                    _last_dom_error = e
-                    if _gm_retry == 0:
-                        iprint(f"  [Gemini] DOM 插入失败 ({type(e).__name__})，500ms 后重试...")
-                        await asyncio.sleep(0.5)
-                    else:
-                        iprint(f"  [Gemini] DOM 插入重试仍失败 ({type(e).__name__})")
-
-            if dom_ok:
-                return True
-
-            # 方式B: keyboard.type 逐字符输入（中间 fallback，不依赖剪贴板兼容性）
-            iprint(f"  [Gemini] DOM 插入均失败，尝试 keyboard.type 逐字符输入...")
             try:
-                await input_element.click(timeout=2000)
-                await asyncio.sleep(0.2)
-                await self.page.keyboard.type(text, delay=0)
-                await asyncio.sleep(0.3)
+                tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
+                if tag_name in ('textarea', 'input'):
+                    await input_element.fill(text, timeout=5000)
+                else:
+                    await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
+                await asyncio.sleep(0.1)
                 try:
                     v = await input_element.input_value()
                 except Exception:
                     v = await input_element.text_content() or ""
                 if v and len(v.strip()) >= max(len(text) * 0.3, 10):
-                    iprint(f"  [Gemini] keyboard.type 验证通过 ({len(v.strip())} chars)")
-                    return True
-                iprint(f"  [Gemini] keyboard.type 验证失败 ({len(v or '')} chars)，降级到剪贴板")
+                    iprint(f"  [Gemini] DOM 插入验证通过 ({len(v.strip())} chars)")
+                    dom_ok = True
             except Exception as e:
-                iprint(f"  [Gemini] keyboard.type 失败 ({type(e).__name__})，降级到剪贴板")
+                iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
+
+            if dom_ok:
+                return True
+
+            # 方式B: evaluate 直接设 innerHTML + 派发 InputEvent（React 能识别）
+            iprint(f"  [Gemini] execCommand 失败，尝试 evaluate 设值...")
+            try:
+                ok = await self.page.evaluate("""
+                    (text) => {
+                        const el = document.activeElement;
+                        if (!el) return false;
+                        // rich-textarea 内部有 contenteditable div
+                        const target = el.querySelector('[contenteditable]') || el;
+                        target.focus();
+                        // 清空 + 设值
+                        target.innerHTML = '';
+                        const textNode = document.createTextNode(text);
+                        target.appendChild(textNode);
+                        // 派发 InputEvent（React 合成事件可捕获）
+                        target.dispatchEvent(new InputEvent('input', {
+                            bubbles: true, cancelable: true, inputType: 'insertText', data: text
+                        }));
+                        // 触发 change
+                        target.dispatchEvent(new Event('change', {bubbles: true}));
+                        return target.textContent.length >= Math.max(text.length * 0.3, 10);
+                    }
+                """, text)
+                if ok:
+                    iprint(f"  [Gemini] evaluate 设值验证通过")
+                    return True
+            except Exception as e:
+                iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})，降级到剪贴板")
 
             # 方式B: 剪贴板粘贴（回退）
             ClipboardLock.copy_with_lock(text)
