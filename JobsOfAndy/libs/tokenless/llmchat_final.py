@@ -4485,17 +4485,42 @@ class DoubaoHandler(BaseHandler):
         await super().fill_input(input_element, text)
 
     async def submit_prompt(self, input_element):
-        """豆包提交 - Enter 提交 + 兜底点击发送按钮（蓝底圆形，白色向上箭头）"""
+        """豆包提交 - JS dispatch Enter + 兜底 keyboard.press + 兜底按钮
+
+        C93: 用户确认手动 Enter 有效，但 Playwright keyboard.press 的合成事件
+        DB rich-textarea 响应不可靠。改为 JS dispatch KeyboardEvent 最接近真实按键。
+        """
         iprint("  [豆包] 开始提交 prompt...")
 
-        # 确保提交前焦点在输入框
         try:
             await input_element.focus()
         except Exception:
             pass
         await asyncio.sleep(0.3)
 
-        # 方式1: Enter（大多数情况可用）
+        # 方式1: JS dispatch Enter（最接近真实按键，DB rich-textarea 可识别）
+        try:
+            await input_element.evaluate("""el => {
+                el.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                el.dispatchEvent(new KeyboardEvent('keypress', {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                el.dispatchEvent(new KeyboardEvent('keyup', {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                    bubbles: true, cancelable: true, composed: true
+                }));
+            }""")
+            await asyncio.sleep(0.3)
+            iprint("  [豆包] 已 JS dispatch Enter 提交")
+            return True
+        except Exception as e:
+            iprint(f"  [豆包] JS dispatch Enter 失败: {e}")
+
+        # 方式2: keyboard.press("Enter") — 兜底
         try:
             await self.page.keyboard.press("Enter")
             await asyncio.sleep(0.3)
@@ -4504,7 +4529,7 @@ class DoubaoHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [豆包] Enter 失败: {e}")
 
-        # 方式2: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
+        # 方式3: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
         try:
             btn = self.page.locator('button:has(svg)').last
             if await btn.is_visible(timeout=2000):
@@ -4514,7 +4539,7 @@ class DoubaoHandler(BaseHandler):
         except Exception:
             pass
 
-        # 方式3: 兜底找常见发送按钮选择器
+        # 方式4: 兜底找常见发送按钮选择器
         send_selectors = [
             'button[aria-label*="发送"]',
             'button[aria-label*="send"]',
@@ -9213,117 +9238,67 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - DOM 直接插入优先，剪贴板粘贴为回退
+        """Gemini 输入框填写 - input_element.evaluate 直接设值优先
 
-        Cycle 86: 移除 tag_name 白名单检查，对任意元素类型优先尝试 execCommand('insertText')。
-        自定义元素（如 rich-textarea）常内嵌 contenteditable，execCommand 可直接生效。
-        验证阈值放宽至 30%/10chars，减少因页面排版差异导致的假阴性回退。
-        DOM 失败时回退到剪贴板粘贴（原逻辑）。
+        C93: 移除 execCommand（已弃用），改用 input_element.evaluate
+        直接访问元素设 innerHTML + 派发 InputEvent，避免 page.evaluate + activeElement
+        不确定性。验证仅做存在性检查（不比较长度，避免假阴性回退到慢速剪贴板）。
         """
         self._current_prompt = text
 
+        # 方式A: input_element.evaluate 直接设值（绕过 execCommand + page.evaluate 间接性）
         try:
-            # 聚焦输入框
-            try:
-                await input_element.click(timeout=2000)
-            except Exception:
-                try:
-                    await input_element.focus()
-                except Exception:
-                    await self.page.evaluate("el => el.focus()", input_element)
-            await asyncio.sleep(0.2)
-
-            # 方式A: execCommand('insertText') — 浏览器原生，触发正确事件
-            # C89+ 简化: 一次尝试 + 验证，失败直接 evaluate 兜底，不再多层 fallback
-            dom_ok = False
-            try:
-                tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
-                if tag_name in ('textarea', 'input'):
-                    await input_element.fill(text, timeout=5000)
-                else:
-                    await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
-                await asyncio.sleep(0.1)
-                try:
-                    v = await input_element.input_value()
-                except Exception:
-                    v = await input_element.text_content() or ""
-                if v and len(v.strip()) >= max(len(text) * 0.3, 10):
-                    iprint(f"  [Gemini] DOM 插入验证通过 ({len(v.strip())} chars)")
-                    dom_ok = True
-            except Exception as e:
-                iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
-
-            if dom_ok:
+            ok = await input_element.evaluate("""(el, text) => {
+                const target = el.querySelector('[contenteditable]') || el;
+                target.focus();
+                target.innerHTML = '';
+                target.appendChild(document.createTextNode(text));
+                target.dispatchEvent(new InputEvent('input', {
+                    bubbles: true, cancelable: true, inputType: 'insertText', data: text
+                }));
+                target.dispatchEvent(new Event('change', {bubbles: true}));
+                return (target.textContent || '').length > 5;
+            }""", text)
+            if ok:
+                iprint(f"  [Gemini] evaluate 设值成功 ({len(text)} chars)")
                 return True
+        except Exception as e:
+            iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})，降级到剪贴板")
 
-            # 方式B: evaluate 直接设 innerHTML + 派发 InputEvent（React 能识别）
-            iprint(f"  [Gemini] execCommand 失败，尝试 evaluate 设值...")
-            try:
-                ok = await self.page.evaluate("""
-                    (text) => {
-                        const el = document.activeElement;
-                        if (!el) return false;
-                        // rich-textarea 内部有 contenteditable div
-                        const target = el.querySelector('[contenteditable]') || el;
-                        target.focus();
-                        // 清空 + 设值
-                        target.innerHTML = '';
-                        const textNode = document.createTextNode(text);
-                        target.appendChild(textNode);
-                        // 派发 InputEvent（React 合成事件可捕获）
-                        target.dispatchEvent(new InputEvent('input', {
-                            bubbles: true, cancelable: true, inputType: 'insertText', data: text
-                        }));
-                        // 触发 change
-                        target.dispatchEvent(new Event('change', {bubbles: true}));
-                        return target.textContent.length >= Math.max(text.length * 0.3, 10);
-                    }
-                """, text)
-                if ok:
-                    iprint(f"  [Gemini] evaluate 设值验证通过")
-                    return True
-            except Exception as e:
-                iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})，降级到剪贴板")
+        # 方式B: 剪贴板粘贴（回退）
+        ClipboardLock.copy_with_lock(text)
+        iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
 
-            # 方式B: 剪贴板粘贴（回退）
-            ClipboardLock.copy_with_lock(text)
-            iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
+        try:
+            await input_element.focus()
+        except Exception:
+            pass
+        await asyncio.sleep(0.2)
 
-            try:
-                await input_element.click(timeout=2000)
-            except Exception:
-                await self.page.evaluate("el => el.focus()", input_element)
-            await asyncio.sleep(0.2)
+        await self.page.keyboard.press("Control+a")
+        await asyncio.sleep(0.1)
+        await self.page.keyboard.press("Control+v")
+        await asyncio.sleep(0.3)
 
+        try:
+            v = await input_element.input_value()
+        except Exception:
+            v = await input_element.text_content() or ""
+        if not v or len(v.strip()) < len(text) * 0.5:
+            iprint(f"  [Gemini] 粘贴验证失败 ({len(v or '')} < 50%)，重试...")
             await self.page.keyboard.press("Control+a")
             await asyncio.sleep(0.1)
             await self.page.keyboard.press("Control+v")
             await asyncio.sleep(0.3)
-
             try:
-                v = await input_element.input_value()
+                v2 = await input_element.input_value()
             except Exception:
-                v = await input_element.text_content() or ""
-            if not v or len(v.strip()) < len(text) * 0.5:
-                iprint(f"  [Gemini] 粘贴验证失败 ({len(v or '')} < 50%)，重试...")
-                await input_element.click(timeout=3000)
-                await self.page.keyboard.press("Control+a")
-                await asyncio.sleep(0.1)
-                await self.page.keyboard.press("Control+v")
-                await asyncio.sleep(0.3)
-                try:
-                    v2 = await input_element.input_value()
-                except Exception:
-                    v2 = await input_element.text_content() or ""
-                if not v2 or len(v2.strip()) < len(text) * 0.5:
-                    iprint(f"  [Gemini] 重试粘贴仍失败")
-                    return False
-            iprint(f"  [Gemini] 粘贴验证通过")
-            return True
-
-        except Exception as e:
-            iprint(f"  [Gemini] fill_input 异常: {e}")
-            return False
+                v2 = await input_element.text_content() or ""
+            if not v2 or len(v2.strip()) < len(text) * 0.5:
+                iprint(f"  [Gemini] 重试粘贴仍失败")
+                return False
+        iprint(f"  [Gemini] 粘贴验证通过")
+        return True
 
     async def submit_prompt(self, input_element):
         """Gemini 提交
