@@ -4545,9 +4545,7 @@ class DoubaoHandler(BaseHandler):
             eprint(f"  [历史] 历史坐标查找失败: {e}")
         eprint(f"  [性能] 历史坐标耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
 
-        # 基线 v1.1.1 优化：历史未命中时才滚动，避免历史命中仍花费 ~2.5s 滚动
-        await self.copy_finder.scroll_to_bottom()
-
+        # Cycle 85: 缓存选择器先检查→命中则跳过滚动
         # ===== Cycle 20: 缓存选择器快速路径（O(1) DOM 扫描，跳过全量扫描）=====
         if self._db_last_selector:
             try:
@@ -4563,6 +4561,9 @@ class DoubaoHandler(BaseHandler):
                             return _cached_btn
             except Exception:
                 self._db_last_selector = None
+
+        # 缓存未命中时才滚动（历史+缓存均未命中）
+        await self.copy_finder.scroll_to_bottom()
 
         # ===== 第二步：精确选择器（倒序+先 bbox 坐标过滤+再 is_visible）=====
         _t = time.time()
@@ -6786,13 +6787,10 @@ async def fill_and_submit(page, handler, input_element, form_data):
         # 后台窗口不会自动滚动，需要强制滚动确保能看到最新响应
         iprint("  [滚动] 提交后滚动到页面底部...")
         try:
-            # 方式1: 多次滚动主窗口
-            for i in range(3):
-                await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                await asyncio.sleep(0.1)
-            # 方式2: 滚动所有可滚动容器
+            # 合并滚动：主窗口+可滚动容器一次调用
             await page.evaluate("""
                 () => {
+                    window.scrollTo(0, document.body.scrollHeight);
                     const selectors = [
                         '[class*="scroll"]', '[class*="chat"]', '[class*="message"]',
                         '[class*="conversation"]', '[class*="thread"]', '[class*="content"]',
@@ -6809,9 +6807,7 @@ async def fill_and_submit(page, handler, input_element, form_data):
                     });
                 }
             """)
-            # 方式3: End键
-            await page.keyboard.press('End')
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(0.1)
             iprint("  [滚动] 提交后滚动完成")
         except Exception as e:
             iprint(f"  [滚动] 提交后滚动失败（忽略）: {e}")
@@ -9182,67 +9178,85 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - 使用剪贴板粘贴（更可靠）
+        """Gemini 输入框填写 - DOM 直接插入优先，剪贴板粘贴为回退
 
-        Gemini 的 rich-textarea 输入框比较特殊，使用 fill() 或 type() 可能导致：
-        1. prompt 被拆分成多段输入
-        2. 在输入过程中触发意外提交
-        使用剪贴板粘贴可以避免这些问题。
+        Gemini rich-textarea (contenteditable div) 支持 execCommand('insertText')，
+        优先使用 DOM 方式避免 ClipboardLock 阻塞事件循环（最坏 ~6s）。
+        DOM 失败时回退到剪贴板粘贴（原逻辑）。
         """
-        # 保存当前 prompt，用于后续排除用户消息容器
         self._current_prompt = text
 
         try:
-            # 使用剪贴板锁防止并发进程冲突（一次锁内完成，避免两次等锁）
-            ClipboardLock.copy_with_lock(text)
-            iprint(f"  [Gemini] 已将 {len(text)} 字符写入剪贴板（使用锁）")
-
-            # 点击输入框确保聚焦（降低超时，失败时用 JS 强制聚焦）
+            # 聚焦输入框
             try:
                 await input_element.click(timeout=2000)
-            except Exception as click_err:
-                iprint(f"  [Gemini] 普通点击失败({type(click_err).__name__})，尝试 JS 聚焦...")
+            except Exception:
                 try:
                     await input_element.focus()
                 except Exception:
-                    await self.page.evaluate("arguments => arguments[0].focus()", input_element)
-            await asyncio.sleep(0.3)
+                    await self.page.evaluate("el => el.focus()", input_element)
+            await asyncio.sleep(0.2)
 
-            # 全选清空后粘贴
+            # 方式A: DOM 直接插入（无锁，不阻塞事件循环）
+            dom_ok = False
+            try:
+                is_editable = await input_element.evaluate("el => el.isContentEditable")
+                tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
+                if is_editable or tag_name == 'div':
+                    await self.page.evaluate("text => document.execCommand('insertText', false, text)", text)
+                elif tag_name in ('textarea', 'input'):
+                    await input_element.fill(text, timeout=5000)
+                else:
+                    raise Exception(f"unsupported tag: {tag_name}")
+                # 验证
+                await asyncio.sleep(0.1)
+                try:
+                    v = await input_element.input_value()
+                except Exception:
+                    v = await input_element.text_content() or ""
+                if v and len(v.strip()) >= len(text) * 0.5:
+                    iprint(f"  [Gemini] DOM 插入验证通过 ({len(v.strip())} chars)")
+                    dom_ok = True
+            except Exception as e:
+                iprint(f"  [Gemini] DOM 插入失败 ({type(e).__name__})，降级到剪贴板")
+
+            if dom_ok:
+                return True
+
+            # 方式B: 剪贴板粘贴（回退）
+            ClipboardLock.copy_with_lock(text)
+            iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
+
+            try:
+                await input_element.click(timeout=2000)
+            except Exception:
+                await self.page.evaluate("el => el.focus()", input_element)
+            await asyncio.sleep(0.2)
+
             await self.page.keyboard.press("Control+a")
             await asyncio.sleep(0.1)
             await self.page.keyboard.press("Control+v")
             await asyncio.sleep(0.3)
 
-            # Gemini 验证：粘贴后检查输入框是否确实有内容（防止剪贴板粘贴失败）
-            await asyncio.sleep(0.1)
             try:
-                verify_text = await input_element.input_value()
+                v = await input_element.input_value()
             except Exception:
-                # rich-textarea 不支持 input_value()，回退到 textContent
-                verify_text = await input_element.text_content() or ""
-            try:
-                if not verify_text or len(verify_text.strip()) < len(text) * 0.5:
-                    # 验证失败：尝试重新粘贴一次
-                    iprint(f"  [Gemini] 验证失败 (内容长度 {len(verify_text or '')} < 预期 {len(text)} 的50%)，尝试重新粘贴...")
-                    await input_element.click(timeout=3000)
-                    await self.page.keyboard.press("Control+a")
-                    await asyncio.sleep(0.1)
-                    await self.page.keyboard.press("Control+v")
-                    await asyncio.sleep(0.3)
-                    try:
-                        verify_text2 = await input_element.input_value()
-                    except Exception:
-                        verify_text2 = await input_element.text_content() or ""
-                    if not verify_text2 or len(verify_text2.strip()) < len(text) * 0.5:
-                        iprint(f"  [Gemini] 重新粘贴仍失败，可能输入框类型不支持剪贴板粘贴")
-                        return False
-                    iprint(f"  [Gemini] 重新粘贴成功，内容长度: {len(verify_text2)}")
-                else:
-                    iprint(f"  [Gemini] 粘贴验证通过，内容长度: {len(verify_text.strip())}")
-            except Exception as verify_err:
-                iprint(f"  [Gemini] 粘贴验证异常: {verify_err}，继续提交（可能输入框不是标准input）")
-
+                v = await input_element.text_content() or ""
+            if not v or len(v.strip()) < len(text) * 0.5:
+                iprint(f"  [Gemini] 粘贴验证失败 ({len(v or '')} < 50%)，重试...")
+                await input_element.click(timeout=3000)
+                await self.page.keyboard.press("Control+a")
+                await asyncio.sleep(0.1)
+                await self.page.keyboard.press("Control+v")
+                await asyncio.sleep(0.3)
+                try:
+                    v2 = await input_element.input_value()
+                except Exception:
+                    v2 = await input_element.text_content() or ""
+                if not v2 or len(v2.strip()) < len(text) * 0.5:
+                    iprint(f"  [Gemini] 重试粘贴仍失败")
+                    return False
+            iprint(f"  [Gemini] 粘贴验证通过")
             return True
 
         except Exception as e:
@@ -9258,20 +9272,16 @@ class GeminiHandler(BaseHandler):
         """
         iprint(f"  [Gemini] 开始提交 prompt...")
 
-        # 确保提交前焦点在输入框（fill_input 粘贴完成后焦点可能因页面事件丢失）
+        # 确保提交前焦点在输入框
         try:
-            await input_element.click(timeout=2000)
-            await asyncio.sleep(0.1)
+            await input_element.focus()
         except Exception:
-            try:
-                await input_element.focus()
-            except Exception:
-                pass
+            pass
 
         # 方式1: Enter（实测可用，最简单可靠）
         try:
             await self.page.keyboard.press("Enter")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.2)
             iprint(f"  [Gemini] 已按 Enter 提交")
             return True
         except Exception as e:
