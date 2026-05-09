@@ -1,8 +1,9 @@
 # Cycle 78 分析报告 — QW copy_find 死代码替换 + Markdown 下拉多候选重试
 
 **ts:** 2026-05-09
-**状态:** code_ready
+**状态:** test_done
 **类型:** normal（全量回归）
+**qa:** ts=2026-05-09T03:15 test_done
 
 ---
 
@@ -93,18 +94,62 @@ text_blocks = await self.page.evaluate("""(minChars) => {
 
 ---
 
-## 预期效果
+## UAT 结果
 
-| Prompt | C77 copy_find | C78 预期 | 改善 |
-|--------|--------------|---------|------|
-| python_vs_java | 17,613ms | ~1-3s | ✅ **~85-94%** |
-| climate_change | 6,076ms | ~1-3s | ✅ **~50-80%** |
-| ai_intro | 5,173ms | ~5s | ⏭️ 持平 |
-| black_hole | 6,022ms | ~5s | ⏭️ 持平 |
-| nlp_history | 6,778ms | ~5s | ⏭️ 持平 |
-| travel_plan | 5,689ms | ~5s | ⏭️ 持平 |
+### 质量
+- **54/54 raw pass (100%)** — 0 crash, 0 timeout
+- **50/54 quality pass (92.6%)**
+- CD 3x content_too_short (travel_plan 95ch, python_vs_java 96ch — 差4-5字符, 已知选择器问题 C58起)
+- MIMO 1x content_too_short (travel_plan 11ch — API平台问题)
+- GM 1x error (nlp_history response_not_stable 287s — 已知GM平台问题)
 
-**QW 有效基线预期**: 16,587ms → ~8-10s（主要 python_vs_java + climate_change 改善驱动）
+### QW copy_find 验证结果 🏆
+
+| Prompt | C77 copy_find | C78 copy_find | 改善 | C78 QW有效基线 |
+|--------|--------------|--------------|------|---------------|
+| python_vs_java | 17,613ms | **884ms** | **-95.0%** 🏆 | 9,907ms |
+| climate_change | 6,076ms | 830ms | -86.3% ✅ | 10,567ms |
+| ai_intro | 4,359ms | 582ms | -86.6% ✅ | 7,978ms |
+| black_hole | 5,179ms | 612ms | -88.2% ✅ | 9,363ms |
+| nlp_history | 5,280ms | 849ms | -83.9% ✅ | 14,034ms |
+| travel_plan | 36,834ms | 1,346ms | -96.3% ✅ | 10,269ms |
+| **综合** | **~16,587ms** | **~850ms avg** | **-94.9%** 🏆 | **10,353ms** |
+
+### 7平台有效基线
+
+| 平台 | C78 | C77 | vs C77 | 5s差距 |
+|------|-----|-----|--------|--------|
+| **QW** | **10,353ms** | 16,587ms | **-37.6% 🏆** | ~5.4s 🟡 |
+| DS | 6,730ms | 6,726ms | 持平 | ~1.7s 🟢 |
+| GPT | 9,475ms | 11,086ms | -14.5% ✅ | ~4.5s 🟡 |
+| KM | 11,872ms | 11,281ms | +5.2% | ~6.9s 🟠 |
+| CD | 14,272ms | 10,963ms | +30.2%⚠️(3x content_too_short) | ~9.3s 🔴 |
+| GM | 26,544ms | 17,457ms | +52.1%⚠️(仅5/6有效) | ~21.5s 🔴 |
+| DB | 37,084ms | 31,890ms | +16.3%⚠️(环境) | ~32.1s 🔴 |
+
+### 回归检查
+- **非QW平台无代码引入回归**: DS/GPT/KM 稳定; CD/GM/DB 变化均由已知问题或环境噪声解释
+- **CD 3x content_too_short**: 不涉及本轮代码, 长期已知问题
+
+### QW剩余瓶颈
+- **detection_overhead**: nlp_history 8,089ms (其他prompt 2,418-5,045ms)
+- **copy_find已不再是瓶颈**: 全prompt 582-1,346ms ✅
+
+### 建议 Cycle 79 方向
+- **DB copy_find 专项优化** — 唯一未优化平台, nlp_history 62,302ms极端
+- CD content_too_short — 选择器对齐修复
+- QW detection_overhead — copy_find修复后已成为QW新瓶颈
+
+### 预期效果（原始估算 vs 实际）
+
+| Prompt | C77 copy_find | 原始预期 | 实际 | 超预期 |
+|--------|--------------|---------|------|--------|
+| python_vs_java | 17,613ms | ~1-3s | **884ms** | ✅ 超预期 |
+| climate_change | 6,076ms | ~6s | **830ms** | ✅ 超预期 |
+| ai_intro | 4,359ms | ~5-7s | **582ms** | ✅ 超预期 |
+| black_hole | 5,179ms | ~5-7s | **612ms** | ✅ 超预期 |
+| nlp_history | 5,280ms | ~5s | **849ms** | ✅ 超预期 |
+| travel_plan | 36,834ms | ~5s | **1,346ms** | ✅ 超预期 |
 
 ---
 

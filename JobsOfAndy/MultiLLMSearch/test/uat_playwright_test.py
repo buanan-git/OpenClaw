@@ -113,6 +113,9 @@ ALWAYS_SELECTED_PLATFORMS = {"DS", "KM", "CD", "DB", "QW", "GPT", "GM"}
 MAX_RETRIES = 1
 RETRY_TIMEOUT = 300  # 单个平台重试超时
 
+# 已知永久失败平台（跳过重试，避免 CD API 重试 358s 积累 Chrome 进程导致 TargetClosedError）
+SKIP_RETRY_PLATFORMS = {"CD", "GLM", "MIMO"}
+
 TEST_PROMPTS = [
     # 技术类
     {"id": "ai_intro", "text": "简述人工智能", "length": "短"},
@@ -566,9 +569,19 @@ def _extract_card_error(card) -> str:
 def retry_all_failed_platforms(page: Page, platform_results: dict, round_num=1, prompt_idx=0) -> dict:
     """
     对所有状态为 error/timeout 的平台执行重试。
+    跳过 SKIP_RETRY_PLATFORMS 中已知永久失败的平台。
     返回更新后的 platform_results。
     """
     failed = {p: r for p, r in platform_results.items() if r.get("status") in ("error", "timeout")}
+    if not failed:
+        return platform_results
+
+    # 过滤掉已知永久失败平台，避免 CD API 重试 358s 积累 Chrome 进程
+    skipped = {p: r for p, r in failed.items() if p in SKIP_RETRY_PLATFORMS}
+    failed = {p: r for p, r in failed.items() if p not in SKIP_RETRY_PLATFORMS}
+    if skipped:
+        log(f"  [重试] 跳过 {len(skipped)} 个已知永久失败平台: {list(skipped.keys())}")
+
     if not failed:
         return platform_results
 
@@ -969,6 +982,15 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
     # 创建截图目录
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
 
+    # 清理上一轮残留的 Chrome 进程（避免积累导致 TargetClosedError）
+    import subprocess
+    try:
+        subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"],
+                       capture_output=True, timeout=10)
+        log("已清理残留 Chrome 进程")
+    except Exception:
+        pass
+
     # 确定 prompt 池
     if prompt_ids:
         # 指定 ID 优先
@@ -1055,8 +1077,11 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                 log(f"{'='*60}")
 
                 try:
-                    # 超时策略：动态超时(短60s/中120s/长180s)，不再区分 fix/normal 模式
-                    prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
+                    # 超时策略：fix_mode 用动态超时(短60s/中120s/长180s)，normal 模式用固定 160s
+                    if fix_mode:
+                        prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
+                    else:
+                        prompt_timeout = PLATFORM_TIMEOUT
                     log(f"  => 超时: {prompt_timeout}s ({'动态' if fix_mode else '固定'}, prompt长度: {prompt_case['length']})")
                     result = search_by_ui(
                         page=page,
@@ -1071,7 +1096,24 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                     log(f"[ERROR] search_by_ui 异常: {e}")
                     import traceback
                     traceback.print_exc()
-                    page.screenshot(path=str(SCREENSHOT_DIR / f"error_round{round_num}_{idx}_{timestamp_tag()}.png"))
+                    try:
+                        page.screenshot(path=str(SCREENSHOT_DIR / f"error_round{round_num}_{idx}_{timestamp_tag()}.png"))
+                    except Exception:
+                        log("[ERROR] 截图失败（浏览器已关闭），尝试重建浏览器...")
+                        try:
+                            browser.close()
+                        except Exception:
+                            pass
+                        # 清理 Chrome 进程后重新创建浏览器和页面
+                        import subprocess
+                        subprocess.run(["taskkill", "/F", "/IM", "chrome.exe"],
+                                       capture_output=True, timeout=10)
+                        log("  已清理残留 Chrome 进程")
+                        browser, _ = launch_or_connect_browser(pw, keep_browser=False, headless=headless)
+                        page = find_or_create_page(browser, reuse_tab=False)
+                        page.goto(BASE_URL, wait_until="networkidle", timeout=30000)
+                        wait_for_page_ready(page)
+                        log("浏览器已重建")
                     result = {
                         "search_id": "",
                         "prompt": prompt_text,

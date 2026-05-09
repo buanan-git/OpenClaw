@@ -1,26 +1,37 @@
 {
   "tasks": [
     {
-      "id": "f87c23cc",
+      "id": "0c9d11f7",
       "cron": "*/5 * * * *",
       "prompt": "运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check_signal.py 并根据输出信号处理。\n\n【强制前置】每次拿到 token 控制权时，必须先：\n  1. 读 coordination_v3.md 确认状态机规则和角色职责\n  2. 加载任务清单（TaskCreate/TaskList）\n未完成上述两步不得执行任何操作。\n\n【强制读盘】token.json 信息只能从 check_signal.py 输出中的 TOKEN= 行获取，\n不得额外使用 Read 工具读取 token.json（Read 工具有文件缓存，读到的是过期内容）。\n核对 token 时使用本输出中的 TOKEN 数据即可。\n\n【角色验证】读取环境变量 CLAUDE_ROLE。如果不是 \"dev\"，立即跳过本轮不做任何操作。\n你必须是 cc4dev（开发实例）才处理以下逻辑：\n\n- DONE cycle=N → 执行 §13.2 令牌交接规程：\n  [拿到 Token] 读 V3 方案 → 加载任务清单 → 核对 token 状态 → 查阅 communication.log\n  [核心工作] 分析 QA 报告 → 决策下一轮方向 → 实施开发（含 code_ready 前 git commit）\n  [释放 Token] 检查任务清单 → 重读 V3 查遗漏 → 更新 token 为 code_ready → 追加交接事件到 communication.log\n\n- TIMEOUT cycle=N elapsed=M → 检查 elapsed 秒数：<35min 不做；>=35min 强制 test_done\n- FORCE_DONE cycle=N → 强制 test_done\n- SKIP → 不做操作\n- TRIGGER → 不做操作（qa 会处理）\n\n【cron 管理职责】你是唯一有权创建/删除/修改 cron 的角色。qa 不得操作 cron。",
-      "createdAt": 1778238689083,
-      "lastFiredAt": 1778261642526,
+      "createdAt": 1778324534903,
+      "lastFiredAt": 1778327960394,
       "recurring": true,
-      "createdBySessionId": "install_cron_self_healing",
-      "createdByPid": 22192,
-      "createdByProcStart": "1778238689.0833077"
+      "createdBySessionId": "fb3433f9-9946-414f-8270-2d159e6a9d15",
+      "createdByPid": 17028,
+      "createdByProcStart": "639137608387044310"
     },
     {
-      "id": "9fdb49b3",
+      "id": "5a6ecfdc",
+      "cron": "*/5 * * * *",
+      "prompt": "运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check_signal.py 并根据输出信号处理。\n\n【强制前置】每次拿到 token 控制权时，必须先：\n  1. 读 coordination_v3.md 确认状态机规则和角色职责\n  2. 加载任务清单（TaskCreate/TaskList）\n未完成上述两步不得执行任何操作。\n\n【强制读盘】token.json 信息只能从 check_signal.py 输出中的 TOKEN= 行获取，\n不得额外使用 Read 工具读取 token.json（Read 工具有文件缓存，读到的是过期内容）。\n核对 token 时使用本输出中的 TOKEN 数据即可。\n\n【角色验证】读取环境变量 CLAUDE_ROLE。如果不是 \"dev\"，立即跳过本轮不做任何操作。\n你必须是 cc4dev（开发实例）才处理以下逻辑：\n\n- DONE cycle=N → 执行 §13.2 令牌交接规程：\n  [拿到 Token] 读 V3 方案 → 加载任务清单 → 核对 token 状态 → 查阅 communication.log\n  [核心工作] 分析 QA 报告 → 决策下一轮方向 → 实施开发（含 code_ready 前 git commit）\n  [释放 Token] 检查任务清单 → 重读 V3 查遗漏 → 更新 token 为 code_ready → 追加交接事件到 communication.log\n\n- TIMEOUT cycle=N elapsed=M → 检查 elapsed 秒数：<35min 不做；>=35min 强制 test_done\n- FORCE_DONE cycle=N → 强制 test_done\n- SKIP → 不做操作\n- TRIGGER → 不做操作（qa 会处理）\n\n【cron 管理职责】你是唯一有权创建/删除/修改 cron 的角色。qa 不得操作 cron。",
+      "createdAt": 1778324609363,
+      "lastFiredAt": 1778328314911,
+      "recurring": true,
+      "createdBySessionId": "ff45114f-fc50-4f1b-bb45-919bca7b0b05",
+      "createdByPid": 12520,
+      "createdByProcStart": "639137608717300340"
+    },
+    {
+      "id": "55266022",
       "cron": "*/5 * * * *",
       "prompt": "运行 python D:/OpenClaw/JobsOfAndy/.claude/sync/check_signal.py 并根据输出信号处理。\n\n【强制前置】每次拿到 token 控制权时，必须先：\n  1. 读 coordination_v3.md 确认状态机规则和角色职责\n  2. 加载任务清单（TaskCreate/TaskList）\n未完成上述两步不得执行任何操作。\n\n【强制读盘】token.json 信息只能从 check_signal.py 输出中的 TOKEN= 行获取，\n不得额外使用 Read 工具读取 token.json（Read 工具有文件缓存，读到的是过期内容）。\n核对 token 时使用本输出中的 TOKEN 数据即可。\n\n【角色验证】读取环境变量 CLAUDE_ROLE。如果不是 \"qa\"，立即跳过本轮不做任何操作。\n你必须是 cc4qa（测试分析实例）才处理以下逻辑：\n\n- TRIGGER cycle=N → 启动完整测试流水线：\n  1. 立即锁 token 为 {turn:qa, status:testing}\n  2. 读 coordination_v3.md §5.1 按步骤执行：build → smoke test → 全量 UAT → AI 分析\n  3. 追加 communication.log（含 §6.3 四模块分析）\n  4. 更新 token 为 test_done\n\n- TIMEOUT cycle=N elapsed=M → 自主判断（你最清楚当前测试状态）：\n  ├─ 测试正常跑 → 更新 token.ts 为当前时间（续期，计时重新开始）\n  └─ 完成无望（即使进程存活）→ 直接设 test_done 并记录放弃原因\n\n- FORCE_DONE cycle=N → 强制 test_done（底线防守）\n- DONE cycle=N → 不做操作（dev 会处理）\n- SKIP → 不做操作\n\n【禁止】不得删除、创建或修改 cron 定时任务（CronDelete/CronCreate）。cron 由 dev 统一管理。",
-      "createdAt": 1778238702989,
-      "lastFiredAt": 1778261642526,
+      "createdAt": 1778324609400,
+      "lastFiredAt": 1778328314911,
       "recurring": true,
-      "createdBySessionId": "install_cron_self_healing",
-      "createdByPid": 24216,
-      "createdByProcStart": "1778238702.9898124"
+      "createdBySessionId": "ff45114f-fc50-4f1b-bb45-919bca7b0b05",
+      "createdByPid": 12520,
+      "createdByProcStart": "639137608717300340"
     }
   ]
 }

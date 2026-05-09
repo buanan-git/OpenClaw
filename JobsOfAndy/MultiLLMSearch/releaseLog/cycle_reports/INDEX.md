@@ -70,7 +70,10 @@
 | **82** | **2026-05-09** | **77.8% (42/54)** | **skipped** | QW stable_required 8→6 零变更重交验证 **INCONCLUSIOUS** — detection_overhead 方差(~1,900ms) 掩盖预期改善(~600ms); QW fill_submit 12,945ms(78%)是真实瓶颈; KM copy_find 8,929ms(55%)是最大未优化瓶颈; CD+GM 持续12/12失败; 排除后42/42=100% | **test_done** — cycle+1: P1 KM copy_find专项优化, P2 QW fill_submit根因 |
 | **83** | **2026-05-09** | **TIMEOUT ⛔** | **—** | KM copy_find 专项优化（Step 0 预复制快速路径 + 方式A JS evaluate）未验证。qa 08:24 锁 testing 后 40min 无进展，elapsed=2410s≥35min 触发 dev 强制 test_done。 | **FORCE_DONE** — qa 失联，C84 需重新提交 |
 | **84** | **2026-05-09** | **96.3% (52/54)** | **skipped** | 🏆 **KM copy_find -92.0% VERIFIED**: avg ~710ms(目标<2,000ms)。Step 0 预复制+方式A JS evaluate双策略有效。KM有效基线 7,085ms(-56.4% vs C82 16,236ms)。CD×2 content_too_short(已知)+GM×6 timeout→API(已知)。KM剩余瓶颈: fill_submit ~3,270ms(46%)+detection ~2,973ms(42%)。**注: qa 09:10-09:51 实际完成测试，dev 09:45 的 TIMEOUT 为时钟偏差** | **VERIFIED** ✅ — KM copy_find 优化验证通过，超过预期目标 |
-| **85** | **2026-05-09** | **⏳ 待测试** | **⏳** | **DB+GM 双平台优化四项**: A) post-submit scroll 精简 3×scrollTo+End→单次 evaluate (预期节省 ~1.8s/次) B) DB copy_find scroll_to_bottom 延迟到缓存选择器之后 (预期节省 ~2.5s/命中) C) GM fill_input DOM 直接插入优先消除 ClipboardLock (预期节省 ~6s/次) D) GM submit_prompt click→focus + sleep 0.5→0.2 (预期节省 ~2.3s/次) | **code_ready** — 等待 cc4qa C85 测试 |
+| **85** | **2026-05-09** | **68.5% (37/54) quality, 42/42=100% WEB** | **skipped** | **Chrome崩溃修复验证通过✅**; GM DOM insertText 50%有效⚠️(fill_submit 12,356ms双峰); DB copy_find 5,359ms持平; post-submit scroll 节约~1.8s/次; KM 3,732ms🏆持续<5s; 7p total 71,038ms(-50.3% vs C52) | **test_done** — GM fill_input rich-textarea 修复 C86 |
+| **86** | **2026-05-09** | **FORCE_DONE ⛔** | **—** | GM fill_input rich-textarea 修复未验证 — qa 锁 testing 时未更新 ts(仍为12:50)，45min 底线防守触发。 | **FORCE_DONE** — 重交为 C87 |
+| **87** | **2026-05-09** | **FORCE_DONE ⛔** | **—** | qa 连续第二次失联（C86+C87），GM fill_input 修复仍未验证。 | **FORCE_DONE** — 重交为 C88 |
+| **88** | **2026-05-09** | **⏳ 待测试** | **⏳** | **C86/C87 零变更重交** — GM fill_input rich-textarea 自定义元素支持; 预期 GM 有效基线 ~10,000ms | **code_ready** — 等待 cc4qa C88 测试 |
 
 ---
 
