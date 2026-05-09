@@ -1,0 +1,58 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c *)",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)",
+      "Bash(cd:*)",
+      "Bash(mv *)",
+      "Bash(git *)",
+      "Bash(gh *)"
+    ]
+  },
+  "env": {
+    "CLAUDE_ROLE": "dev2"
+  },
+  "autoMemoryDirectory": ".claude/memory/dev2",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/set_claude_title.sh 2>/dev/null || title Claude DEV (standalone) Instance 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "command": "echo \"Claude DEV Standalone Instance (no token/comm interference)\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python tools/launch/claude_ps.py 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:/OpenClaw/JobsOfAndy/tools/claude_token/claude_token_hook.py\"",
+            "timeout": 10,
+            "statusMessage": "检查输入token长度..."
+          }
+        ]
+      }
+    ]
+  },
+  "autoMemoryDirectory": ".claude/memory/dev2",
+  "autoCompactEnabled": true,
+  "autoCompactWindow": 150000
+}

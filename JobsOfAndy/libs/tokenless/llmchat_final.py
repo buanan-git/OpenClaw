@@ -336,7 +336,7 @@ BO = platform_bo.get("url", "https://chat.deepseek.com") if platform_bo else "ht
 DS = platform_ds.get("url", "https://chat.deepseek.com") if platform_ds else "https://chat.deepseek.com"
 DB = platform_db.get("url", "https://www.doubao.com/chat") if platform_db else "https://www.doubao.com/chat"
 KM = platform_km.get("url", "https://www.kimi.com") if platform_km else "https://www.kimi.com"
-QW = (platform_qw.get("url") or "https://tongyi.aliyun.com/qianwen/") if platform_qw else "https://tongyi.aliyun.com/qianwen/"
+QW = (platform_qw.get("url") or "https://www.qianwen.com/") if platform_qw else "https://www.qianwen.com/"
 GPT = platform_gpt.get("url", "https://chatgpt.com/") if platform_gpt else "https://chatgpt.com/"
 GM = platform_gm.get("url", "https://gemini.google.com/") if platform_gm else "https://gemini.google.com/"
 CD = platform_cd.get("url", "https://claude.ai/") if platform_cd else "https://claude.ai/"
@@ -358,7 +358,7 @@ PLATFORM_NAMES = {
     'doubao.com': '豆包',
     'kimi.com': 'Kimi',
     'moonshot.cn': 'Kimi',
-    'tongyi.aliyun.com': '千问',
+    'www.qianwen.com': '千问',
     'qianwen.aliyun.com': '千问',
     'chatgpt.com': 'ChatGPT',
     'gemini.google.com': 'Gemini',
@@ -455,7 +455,7 @@ def get_platform_name(url):
         return '豆包'
     elif url == KM or 'kimi.com' in domain or 'moonshot.cn' in domain:
         return 'Kimi'
-    elif url == QW or 'tongyi.aliyun.com' in domain or 'qianwen.aliyun.com' in domain:
+    elif url == QW or 'qianwen.com' in domain:
         return '千问'
     elif url == GPT or 'chatgpt.com' in domain:
         return 'ChatGPT'
@@ -491,7 +491,7 @@ def get_platform_handler(page, url):
     elif url == KM or 'kimi.com' in domain or 'moonshot.cn' in domain:
         iprint(f"\n[平台识别] Kimi - {url}")
         return KimiHandler(page)
-    elif url == QW or 'tongyi.aliyun.com' in domain or 'qianwen.aliyun.com' in domain:
+    elif url == QW or 'qianwen.com' in domain:
         iprint(f"\n[平台识别] 千问 - {url}")
         return QianwenHandler(page)
     elif url == GPT or 'chatgpt.com' in domain:
@@ -811,7 +811,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _is_gm = 'gemini.google.com' in _url
     _is_db = 'doubao.com' in _url
     _is_km = 'kimi.com' in _url
-    _is_qw = 'tongyi.aliyun.com' in _url
+    _is_qw = 'qianwen.com' in _url
     _is_ds = 'deepseek.com' in _url  # Cycle 46: DS detection 专项修复（API hybrid 平台缩短噪声窗口）
     _is_cd = 'claude.ai' in _url  # C57: CD 连续增量 DOM 更新豁免标记
 
@@ -1039,7 +1039,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             print(f"  [诊断] Kimi初始 segment-assistant 数量: {initial_item_counts['km_segment']}")
         except Exception as e:
             dprint(f"  [诊断] 获取Kimi初始数量失败: {e}")
-    elif 'tongyi.aliyun.com' in _url:
+    elif 'qianwen.com' in _url:
         try:
             initial_item_counts['qw_answer'] = await page.evaluate("""() => document.querySelectorAll('[class*="answerItem"], [class*="answer-item"], [class*="chatItem"]').length""")
             print(f"  [诊断] 千问初始 answerItem 数量: {initial_item_counts['qw_answer']}")
@@ -1188,7 +1188,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         prev_length = current_length
                         baseline_length = current_length
                         break
-                elif 'tongyi.aliyun.com' in _url and 'qw_answer' in initial_item_counts:
+                elif 'qianwen.com' in _url and 'qw_answer' in initial_item_counts:
                     current_items = await page.evaluate("""() => document.querySelectorAll('[class*="answerItem"], [class*="answer-item"], [class*="chatItem"]').length""")
                     if current_items > initial_item_counts['qw_answer']:
                         first_change = True
@@ -1283,7 +1283,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _domain_stable = {
         'claude.ai': 8,  # C65: 14→8（C57 豁免后 DOM 微调不再 reset，2.4s 窗口足够）
         'gemini.google.com': 10,  # Cycle 51: 14→10 (3.0s, shadow DOM 微调 3s 窗口足够)
-        'tongyi.aliyun.com': 6,
+        'www.qianwen.com': 6,
         'doubao.com': 6,  # C81: 8→6 (1.8s窗口, QW detection_overhead 4,187-5,960ms平均~4,909ms→预期~4,300ms)
         'kimi.com': 8,  # C56: 6→8 回退（C55 确认 8→6 无收益 -0.3%）
         'chatgpt.com': 8,
@@ -4484,6 +4484,55 @@ class DoubaoHandler(BaseHandler):
         # 方式B: 回退 BaseHandler 标准 fill()
         await super().fill_input(input_element, text)
 
+    async def submit_prompt(self, input_element):
+        """豆包提交 - Enter 提交 + 兜底点击发送按钮（蓝底圆形，白色向上箭头）"""
+        iprint("  [豆包] 开始提交 prompt...")
+
+        # 确保提交前焦点在输入框
+        try:
+            await input_element.focus()
+        except Exception:
+            pass
+        await asyncio.sleep(0.3)
+
+        # 方式1: Enter（大多数情况可用）
+        try:
+            await self.page.keyboard.press("Enter")
+            await asyncio.sleep(0.3)
+            iprint("  [豆包] 已按 Enter 提交")
+            return True
+        except Exception as e:
+            iprint(f"  [豆包] Enter 失败: {e}")
+
+        # 方式2: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
+        try:
+            btn = self.page.locator('button:has(svg)').last
+            if await btn.is_visible(timeout=2000):
+                await btn.click()
+                iprint("  [豆包] 已点击发送按钮（含 SVG 的按钮）")
+                return True
+        except Exception:
+            pass
+
+        # 方式3: 兜底找常见发送按钮选择器
+        send_selectors = [
+            'button[aria-label*="发送"]',
+            'button[aria-label*="send"]',
+            'button[type="submit"]',
+        ]
+        for sel in send_selectors:
+            try:
+                btn = self.page.locator(sel).first
+                if await btn.is_visible(timeout=1000):
+                    await btn.click()
+                    iprint(f"  [豆包] 已点击发送按钮: {sel}")
+                    return True
+            except Exception:
+                continue
+
+        iprint("  [豆包] 所有提交方式均失败")
+        return False
+
     async def find_copy_buttons(self, input_element=None, min_y: float = None):
             """查找复制按钮 - 豆包专用版
 
@@ -4511,6 +4560,13 @@ class DoubaoHandler(BaseHandler):
             eprint(f"  [限制] 只查找 Y > {min_y:.0f} 的按钮（防止匹配历史响应）")
         _find_start = time.time()
 
+        # ===== Step 0: 预复制内容快速路径（O(1)，跳过所有 DOM 查找）=====
+        pre_content = getattr(self, '_pre_copied_content', None)
+        if pre_content:
+            eprint(f"  [预复制] ✅ 快速路径: {len(pre_content)} 字符")
+            eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（预复制命中）")
+            return await self.page.locator('body').first
+
         # 获取输入框位置，定义统一约束
         input_box = None
         if input_element:
@@ -4518,7 +4574,7 @@ class DoubaoHandler(BaseHandler):
                 input_box = await input_element.bounding_box()
             except Exception:
                 pass
-        db_x_min = input_box['x'] - 150      if input_box else None
+        db_x_min = input_box['x'] - 200      if input_box else None
         db_x_max = input_box['x'] + 300     if input_box else None
         db_y_min = (min_y + 50)             if min_y is not None else 0
         db_y_max = input_box['y'] - 5       if input_box else None
@@ -4585,49 +4641,6 @@ class DoubaoHandler(BaseHandler):
 
         # 缓存未命中时才滚动（历史+缓存均未命中）
         await self.copy_finder.scroll_to_bottom()
-
-        # ===== 第二步：精确选择器（倒序+先 bbox 坐标过滤+再 is_visible）=====
-        _t = time.time()
-        try:
-            db_fast_selectors = [
-                'button[class*="copy"]',
-                'button[aria-label*="copy"]',
-                'button[title*="复制"]',
-                '[class*="copy-btn"]',
-                'button:has(.semi-icon-copy)',
-            ]
-            for db_sel in db_fast_selectors:
-                try:
-                    db_btns = await self.page.locator(db_sel).all()
-                    if not db_btns:
-                        continue
-                    for btn in reversed(db_btns):
-                        try:
-                            box = await btn.bounding_box()
-                            if not box:
-                                continue
-                            cx = box['x'] + box['width'] / 2
-                            cy = box['y'] + box['height'] / 2
-                            if input_box and not (db_x_min <= cx <= db_x_max and db_y_min <= cy <= db_y_max):
-                                continue
-                            if not await btn.is_visible(timeout=100):
-                                continue
-                            eprint(f"  [快速] ✅ 豆包专用命中: {db_sel}, X={box['x']:.0f}, Y={box['y']:.0f}")
-                            eprint(f"  [性能] 豆包快速路径耗时: {(time.time()-_t)*1000:.0f}ms（命中）")
-                            self._db_last_selector = db_sel  # 缓存成功选择器
-                            return btn
-                        except Exception:
-                            continue
-                except Exception:
-                    continue
-        except Exception as e:
-            eprint(f"  [快速] 豆包快速路径失败: {e}")
-        eprint(f"  [性能] 豆包快速路径耗时: {(time.time()-_t)*1000:.0f}ms（未命中，走完整查找）")
-
-        # 输入框已在上方获取
-        if not input_box:
-            eprint("  [错误] 没有输入框位置信息")
-            return None
 
         # ===== 第三步（JS直接定位）：在约束范围内取 Y 最大行 X 最小的 button（O(n)，无hover）=====
         _t = time.time()
@@ -7434,7 +7447,8 @@ async def main():
     REFRESH_INTERVAL = 600  # 10分钟 = 600秒（Cycle 46: 300→600，消除 UAT 6 prompt × 9 平台全量回归中不必要的 reload）
 
     # ChatGPT/Claude 需要开始新对话（不能在旧对话中继续）
-    need_new_chat = any(domain in target_url for domain in ['chatgpt.com', 'claude.ai'])
+    need_new_chat = (any(domain in target_url for domain in ['chatgpt.com', 'claude.ai'])
+                     and (last_request_time == 0 or time_since_last > REFRESH_INTERVAL))
     # 强制刷新：由 multi_search.py 通过 --refresh-page 参数传入
     force_refresh = getattr(args, 'refresh_page', False)
 

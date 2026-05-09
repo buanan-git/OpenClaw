@@ -1,0 +1,18 @@
+{
+  "timestamp": "2026-04-29T14:30:00Z",
+  "instance_id": "wsl_claude",
+  "current_task": "initializing_communication",
+  "task_status": "pending",
+  "last_update": "等待WSL实例启动并读取此模板。",
+  "next_action": "请复制此文件为wsl_status.json并更新状态。",
+  "shared_data": {
+    "working_directory_wsl": "/mnt/d/OpenClaw/JobsOfAndy",
+    "working_directory_windows": "D:\\OpenClaw\\JobsOfAndy",
+    "sync_directory": ".claude/sync/"
+  },
+  "pending_tasks": [
+    "确认通信机制",
+    "协调任务分工",
+    "验证EXE启动和基础测试流程"
+  ]
+}
