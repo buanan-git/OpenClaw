@@ -786,12 +786,13 @@ async def get_page_content(page):
             try:
                 elements = await page.locator(selector).all()
                 if elements:
-                    # 取最后一个元素
+                    # 取最后一个元素（最新响应）。不检查 is_visible。
+                    # JS 版 get_response_length() 也不加 is_visible 过滤，
+                    # Python 版加过滤会导致多轮对话中视口外的正确响应被跳过，fallthrough 到 body。
                     element = elements[-1]
-                    if await element.is_visible(timeout=500):
-                        text = await element.text_content() or ""
-                        if text.strip():
-                            return text
+                    text = await element.text_content() or ""
+                    if text.strip():
+                        return text
             except:
                 continue
         
@@ -4516,39 +4517,80 @@ class DoubaoHandler(BaseHandler):
         # 方式C: 回退 BaseHandler 标准 fill()
         await super().fill_input(input_element, text)
 
-    async def submit_prompt(self, input_element):
-        """豆包提交 - 按钮点击优先 + InputEvent/kbd 兜底
+    async def _verify_submit(self, input_element) -> bool:
+        """验证提交是否成功：输入框内容是否已清空"""
+        try:
+            await asyncio.sleep(0.5)
+            text = await input_element.evaluate("el => el.textContent || el.value || ''")
+            if text and len(text.strip()) > 10:
+                iprint(f"  [豆包] 提交验证: 输入框仍有内容 ({len(text.strip())} chars)，可能未提交成功")
+                return False
+            return True
+        except Exception as e:
+            iprint(f"  [豆包] 提交验证异常: {e}")
+            return True  # 验证失败时默认通过，避免误判
 
-        C97: 事件模拟（KeyboardEvent/InputEvent）均有 isTrusted=false 限制，
-        DB 可能忽略非可信事件。改为直接点击发送按钮（蓝底圆形+白色向上箭头）。
+    async def submit_prompt(self, input_element):
+        """豆包提交 - 精确选择器优先 + 提交验证
+
+        核心原则：点击真实的发送按钮（而非模拟键盘事件），
+        因为 DB 的 rich-textarea 对 Playwright Enter 事件响应不可靠。
         """
         iprint("  [豆包] 开始提交 prompt...")
 
-        # 方式1: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
-        send_button_selectors = [
-            # DB 发送按钮特征: 蓝底圆形 + 白色向上箭头 SVG
-            'button:has(svg path):not([class*="icon"])',
-            'button:has(svg)',
+        # 方式1: 精确 aria-label / 类名选择器（最可靠）
+        precise_selectors = [
+            'button[aria-label*="发送"]',
+            'button[aria-label*="send"]',
+            'button[class*="send"]',
+            'button[class*="Send"]',
+            'button[type="submit"]',
         ]
-        for selector in send_button_selectors:
+        for sel in precise_selectors:
             try:
-                btns = self.page.locator(selector)
-                count = await btns.count()
-                # 取最后一个可见的发送按钮（排除其他工具栏按钮）
-                for i in range(count - 1, -1, -1):
-                    btn = btns.nth(i)
-                    if await btn.is_visible(timeout=500):
-                        await btn.click()
-                        iprint(f"  [豆包] 已点击发送按钮 (selector={selector}, idx={i})")
-                        await asyncio.sleep(0.3)
+                btn = self.page.locator(sel).last
+                if await btn.is_visible(timeout=800):
+                    await btn.click()
+                    iprint(f"  [豆包] 已点击发送按钮: {sel}")
+                    if await self._verify_submit(input_element):
                         return True
             except Exception:
                 continue
 
-        # 方式2: InputEvent insertLineBreak + KeyboardEvent Enter（兜底）
+        # 方式2: 特征选择器 — 含 SVG 的按钮（取最后一个，排除工具栏图标按钮）
+        try:
+            btns = self.page.locator('button:has(svg)')
+            count = await btns.count()
+            for i in range(count - 1, -1, -1):
+                btn = btns.nth(i)
+                try:
+                    if await btn.is_visible(timeout=300):
+                        box = await btn.bounding_box()
+                        # 过滤：尺寸在合理范围内（发送按钮通常 24-48px）
+                        if box and 20 <= box['width'] <= 80 and 20 <= box['height'] <= 80:
+                            await btn.click()
+                            iprint(f"  [豆包] 已点击 SVG 按钮 (idx={i}, size={box['width']:.0f}x{box['height']:.0f})")
+                            if await self._verify_submit(input_element):
+                                return True
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+        # 方式3: keyboard.press("Enter") — 键盘兜底
         try:
             await input_element.focus()
-            await asyncio.sleep(0.3)
+            await self.page.keyboard.press("Enter")
+            iprint("  [豆包] 已按 Enter 提交")
+            if await self._verify_submit(input_element):
+                return True
+        except Exception as e:
+            iprint(f"  [豆包] Enter 失败: {e}")
+
+        # 方式4: JS dispatch Enter（末位兜底，isTrusted=false 可能被忽略）
+        try:
+            await input_element.focus()
+            await asyncio.sleep(0.2)
             await input_element.evaluate("""el => {
                 const target = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
                     ? el : (el.querySelector('[contenteditable]') || el);
@@ -4575,40 +4617,15 @@ class DoubaoHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [豆包] JS dispatch Enter 失败: {e}")
 
-        # 方式3: keyboard.press("Enter") — 三级兜底
+        # 方式5: Ctrl+Enter 末位兜底
         try:
-            await self.page.keyboard.press("Enter")
-            await asyncio.sleep(0.3)
-            iprint("  [豆包] 已按 Enter 提交")
+            await input_element.focus()
+            await self.page.keyboard.press("Control+Enter")
+            await asyncio.sleep(0.5)
+            iprint("  [豆包] 已按 Ctrl+Enter 提交")
             return True
         except Exception as e:
-            iprint(f"  [豆包] Enter 失败: {e}")
-
-        # 方式3: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
-        try:
-            btn = self.page.locator('button:has(svg)').last
-            if await btn.is_visible(timeout=2000):
-                await btn.click()
-                iprint("  [豆包] 已点击发送按钮（含 SVG 的按钮）")
-                return True
-        except Exception:
-            pass
-
-        # 方式4: 兜底找常见发送按钮选择器
-        send_selectors = [
-            'button[aria-label*="发送"]',
-            'button[aria-label*="send"]',
-            'button[type="submit"]',
-        ]
-        for sel in send_selectors:
-            try:
-                btn = self.page.locator(sel).first
-                if await btn.is_visible(timeout=1000):
-                    await btn.click()
-                    iprint(f"  [豆包] 已点击发送按钮: {sel}")
-                    return True
-            except Exception:
-                continue
+            iprint(f"  [豆包] Ctrl+Enter 失败: {e}")
 
         iprint("  [豆包] 所有提交方式均失败")
         return False
@@ -5490,80 +5507,6 @@ class KimiHandler(BaseHandler):
             iprint(f"  [方式C] JS扫描失败: {e}")
         iprint(f"  [性能] 方式C耗时: {(time.time()-_find_start)*1000:.0f}ms（未命中）")
 
-        # ===== 5. DOM 文本提取回退（直接读取最新响应文本）=====
-        # Cycle 24: 新增 — 当所有 UI 选择器失效时，直接从 DOM 提取响应内容
-        iprint("  [DOM回退] 尝试直接提取响应文本...")
-        dom_selectors = [
-            '[class*="segment-assistant"]',  # KM专用
-            '[class*="segment-actions"]',
-            '[data-role="assistant"]',
-            '[class*="message"]:not([class*="user"])',
-            '[class*="response"]',
-            '[class*="content"]:not([class*="input"]):not([class*="header"])',
-            'div[class*="chat"]',
-        ]
-        for sel in dom_selectors:
-            try:
-                last_elem = self.page.locator(sel).last
-                # Cycle 34: 跳过 is_visible 检查 — 响应内容可能已在视口外，
-                # 直接读 inner_text 后验长度即可，避免 ~300ms/selector 等待
-                # Cycle 35: 添加 timeout=2000，非匹配选择器默认等 30s 会级联阻塞
-                # Cycle 36: timeout=2000→300 — 17个选择器×2s=34s最坏情况，
-                # 300ms足够判断元素不存在或未渲染，失败后快速fallthrough
-                text = await last_elem.inner_text(timeout=150)
-                if text and len(text.strip()) > 20:
-                    self._pre_copied_content = text
-                    iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                    iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                    try:
-                        return self.page.locator('body').first
-                    except:
-                        return None
-            except Exception:
-                continue
-
-        iprint(f"  [DOM回退] 所有选择器均未提取到有效内容")
-
-        # ===== 终极回退 — 页面级 JS 扫描所有可见文本 =====
-        # Cycle 36: 当所有 DOM 选择器都失败时，通过 JS 扫描页面中所有可见文本节点
-        iprint("  [DOM回退-终极] 扫描页面所有可见文本...")
-        try:
-            current_prompt = getattr(self, '_current_prompt', '') or ''
-            body_text = await self.page.evaluate(f"""() => {{
-                const walker = document.createTreeWalker(
-                    document.body,
-                    NodeFilter.SHOW_TEXT,
-                    null,
-                    false
-                );
-                let texts = [];
-                let node;
-                while (node = walker.nextNode()) {{
-                    const text = node.textContent.trim();
-                    if (text.length > 20) {{
-                        const rect = node.parentElement?.getBoundingClientRect();
-                        if (rect && rect.width > 100 && rect.height > 20) {{
-                            texts.push({{text: text, len: text.length, y: rect.top}});
-                        }}
-                    }}
-                }}
-                texts.sort((a, b) => b.len - a.len);
-                return texts.slice(0, 3).map(t => t.text).join('\\n---SEPARATOR---\\n');
-            }}"""
-            )
-            if body_text:
-                parts = body_text.split('\\n---SEPARATOR---\\n')
-                for part in parts:
-                    if part.strip() and (not current_prompt or current_prompt[:30] not in part):
-                        self._pre_copied_content = part.strip()
-                        iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
-                        iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                        try:
-                            return self.page.locator('body').first
-                        except:
-                            return None
-        except Exception as e:
-            iprint(f"  [DOM回退-终极] 扫描失败: {e}")
 
         await self._save_debug_screenshot("copy_button_failed")
         return None
@@ -6071,45 +6014,6 @@ class QianwenHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [滚动] 千问滚动失败（忽略）: {e}")
 
-        # ===== Cycle 78: 快速文本提取 — 原C75选择器不匹配QW DOM(死代码)，改用通用文本提取 =====
-        # 原 4 个选择器[answerItem/chatItem/messageItem/response]在 QW 页面零匹配。
-        # 改用 evaluate 批量获取页面所有含长文本的 div，取最后几个（最新响应）。
-        # 耗时 ~80ms，命中可跳过整个容器扫描+Markdown级联(5-30s)。
-        current_prompt = getattr(self, '_current_prompt', '') or ''
-        prompt_len = len(current_prompt.strip()) if current_prompt else 0
-        try:
-            text_blocks = await self.page.evaluate("""(minChars) => {
-                const divs = document.querySelectorAll('div');
-                const results = [];
-                const seen = new Set();
-                for (const d of divs) {
-                    if (seen.has(d.parentElement)) continue;
-                    const t = (d.textContent || '').trim();
-                    const effective = t.replace(/\\s+/g, ' ');
-                    if (effective.length > minChars) {
-                        const rect = d.getBoundingClientRect();
-                        if (rect.width > 200 && rect.height > 30) {
-                            results.push(effective);
-                            seen.add(d);
-                        }
-                    }
-                }
-                return results.slice(-3);
-            }""", max(200, prompt_len * 2))
-            if text_blocks:
-                for block in reversed(text_blocks):
-                    if prompt_len > 0 and (block == current_prompt.strip() or block.startswith(current_prompt.strip())):
-                        continue
-                    if len(block) > 50:
-                        self._pre_copied_content = block
-                        iprint(f"  [快速DOM] ✅ 通用文本提取: {len(block)} 字符")
-                        try:
-                            return self.page.locator('body').first
-                        except:
-                            return None
-        except Exception:
-            pass
-
         # ===== 1. 找到最新的响应容器（先 bounding_box 坐标过滤，再 is_visible）=====
         response_container = None
 
@@ -6258,137 +6162,6 @@ class QianwenHandler(BaseHandler):
         iprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms")
         if result:
             return result
-
-        # ===== 5. 如果已找到响应容器，直接从容器提取文本（快速路径，避免17选择器循环）=====
-        # Cycle 66: 将容器提取提前到 DOM 选择器循环之前 — 当 response_container 已定位
-        # 时，容器 inner_text 提取仅需 ~1 次 DOM 操作，跳过 17 选择器 × 150ms 的最坏情况 ~2.5s
-        if response_container:
-            try:
-                text = await response_container.inner_text()
-                if text and len(text.strip()) > 20:
-                    self._pre_copied_content = text
-                    iprint(f"  [DOM回退-容器] ✅ 从已定位的响应容器提取: {len(text)} 字符")
-                    iprint(f"  [性能] 复制按钮查找(容器回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                    try:
-                        return self.page.locator('body').first
-                    except:
-                        return None
-            except Exception as e:
-                iprint(f"  [DOM回退-容器] 提取失败: {e}")
-
-        # ===== 5a. DOM 文本提取回退（容器快速路径失败时的后备）=====
-        # Cycle 22: 新增 — 当所有 UI 选择器失效时，直接从 DOM 提取响应内容
-        # 参考 GPT handler 的 data-message-author-role 回退模式
-        iprint("  [DOM回退] 尝试直接提取响应文本...")
-        dom_selectors = [
-            '[class*="segment-assistant"]',  # KM专用
-            '[class*="segment-actions"]',  # KM操作栏
-            '[class*="answerItem"]',
-            '[class*="answer-item"]',
-            '[class*="chatItem"]',
-            '[class*="chat-item"]',
-            '[class*="messageItem"]',
-            '[data-role="assistant"]',
-            '[class*="response"]',
-            '[class*="content"]:not([class*="input"]):not([class*="header"])',
-            'div[class*="message"]:not([class*="user"]):not([class*="input"])',
-            # Cycle 33: QW专用DOM选择器 — 千问新版页面结构
-            '[class*="assistant"]',
-            '[class*="result"]',
-            '[class*="answer"]',
-            '[class*="reply"]',
-            '[class*="conversation"]',
-            '[class*="dialog"]',
-            # Cycle 35: QW新版页面补充选择器
-            '[class*="output"]',
-            '[class*="generation"]',
-            '[class*="completion"]',
-            '[class*="stream"]',
-            '[class*="assistant"] div:not([class*="input"]):not([class*="header"])',
-            # 通用回退：页面中所有大段文本块
-            'div[class*="text"]:not([class*="input"]):not([class*="header"]):not([class*="footer"])',
-        ]
-        for sel in dom_selectors:
-            try:
-                last_elem = self.page.locator(sel).last
-                # Cycle 34: 跳过 is_visible 检查 — 响应内容可能已在视口外，
-                # 直接读 inner_text 后验长度即可，避免 ~300ms/selector 等待
-                # Cycle 36: timeout=2000→300 — 17个选择器×2s=34s最坏情况，
-                # 300ms足够判断元素不存在或未渲染，失败后快速fallthrough
-                text = await last_elem.inner_text(timeout=150)
-                if text and len(text.strip()) > 20:
-                    self._pre_copied_content = text
-                    iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
-                    iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                    try:
-                        return self.page.locator('body').first
-                    except:
-                        return None
-            except Exception:
-                continue
-
-        # ===== 5b. Cycle 36: 终极回退 — 页面级 JS 扫描所有可见文本 =====
-        # 当所有 DOM 选择器和容器都失败时，通过 JS 扫描页面中所有可见文本节点，
-        # 排除用户 prompt，找到最大文本块
-        iprint("  [DOM回退-终极] 扫描页面所有可见文本...")
-        try:
-            current_prompt = getattr(self, '_current_prompt', '') or ''
-            body_text = await self.page.evaluate(f"""() => {{
-                const walker = document.createTreeWalker(
-                    document.body,
-                    NodeFilter.SHOW_TEXT,
-                    null,
-                    false
-                );
-                let texts = [];
-                let node;
-                while (node = walker.nextNode()) {{
-                    const text = node.textContent.trim();
-                    if (text.length > 20) {{
-                        const rect = node.parentElement?.getBoundingClientRect();
-                        if (rect && rect.width > 100 && rect.height > 20) {{
-                            texts.push({{
-                                text: text,
-                                len: text.length,
-                                y: rect.top
-                            }});
-                        }}
-                    }}
-                }}
-                // 按长度降序
-                texts.sort((a, b) => b.len - a.len);
-                return texts.slice(0, 3).map(t => t.text).join('\\n---SEPARATOR---\\n');
-            }}"""
-            )
-            if body_text:
-                # 排除用户 prompt，取最长段落
-                parts = body_text.split('\\n---SEPARATOR---\\n')
-                for part in parts:
-                    if part.strip() and (not current_prompt or current_prompt[:30] not in part):
-                        self._pre_copied_content = part.strip()
-                        iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
-                        iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
-                        try:
-                            return self.page.locator('body').first
-                        except:
-                            return None
-        except Exception as e:
-            iprint(f"  [DOM回退-终极] 扫描失败: {e}")
-
-        iprint(f"  [DOM回退] 所有选择器均未提取到有效内容")
-        await self._save_debug_screenshot("copy_button_failed")
-        return None
-
-    async def _save_debug_screenshot(self, reason: str):
-        """保存调试截图"""
-        try:
-            from datetime import datetime
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            screenshot_path = f"debug_{self.platform_name}_{reason}_{timestamp}.png"
-            await self.page.screenshot(path=screenshot_path)
-            iprint(f"  [DEBUG] 已保存诊断截图: {screenshot_path}")
-        except Exception as e:
-            iprint(f"  [DEBUG] 保存截图失败: {e}")
 
     async def _find_copy_button_page_level(self, input_element=None, min_y: float = None, input_box: dict = None):
         """页面级复制按钮查找（统一坐标约束，无扩展回退）"""
@@ -7534,10 +7307,6 @@ async def main():
     time_since_last = (time.time() - last_request_time) if last_request_time > 0 else 0
     REFRESH_INTERVAL = 600  # 10分钟 = 600秒（Cycle 46: 300→600，消除 UAT 6 prompt × 9 平台全量回归中不必要的 reload）
 
-    # ChatGPT/Claude/豆包 需要开始新对话（不能在旧对话中继续）
-    # 豆包: 同一个会话积累 43+ 次搜索后上下文膨胀导致响应 >60s
-    need_new_chat = (any(domain in target_url for domain in ['chatgpt.com', 'claude.ai', 'doubao.com'])
-                     and (last_request_time == 0 or time_since_last > REFRESH_INTERVAL))
     # 强制刷新：由 multi_search.py 通过 --refresh-page 参数传入
     force_refresh = getattr(args, 'refresh_page', False)
 
@@ -7569,17 +7338,6 @@ async def main():
                 print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"reload_goto\"}}", flush=True)
             except Exception as e2:
                 iprint(f"重新导航也失败: {e2}")
-        await asyncio.sleep(3)
-    elif need_new_chat:
-        # ChatGPT/Claude: 始终导航到主页开始新对话
-        iprint(f"\n[新对话] {platform_name} 需要开始新对话，导航到主页...")
-        try:
-            await page.goto(target_url, wait_until='domcontentloaded', timeout=30000)
-            iprint("导航成功")
-            elapsed = time.time() - monitor_start
-            print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"new_chat\"}}", flush=True)
-        except Exception as e:
-            iprint(f"导航超时: {e}")
         await asyncio.sleep(3)
     elif not browser_connected:
         # 新启动浏览器且已在目标页面
@@ -8328,6 +8086,48 @@ async def main():
             await asyncio.sleep(0.5)
             if scroll_result:
                 print(f"  [滚动] 滚动了 {len(scroll_result)} 个容器")
+
+            # 方式2.1: GM shadow DOM 滚动容器穿透
+            # GM 的聊天容器在 shadow DOM 内，querySelectorAll 无法到达
+            try:
+                _url = page.url
+                if 'gemini.google.com' in _url:
+                    gm_scroll_result = await page.evaluate("""
+                        () => {
+                            const scrolled = [];
+                            function scrollShadowTree(root, depth) {
+                                if (depth > 8) return [];
+                                const results = [];
+                                try {
+                                    const scrollables = root.querySelectorAll(
+                                        '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
+                                    scrollables.forEach(el => {
+                                        if (el.scrollHeight > el.clientHeight + 50) {
+                                            const oldTop = el.scrollTop;
+                                            el.scrollTop = el.scrollHeight;
+                                            if (el.scrollTop !== oldTop) {
+                                                results.push({tag: el.tagName, d: depth});
+                                                scrolled.push({tag: el.tagName, d: depth});
+                                            }
+                                        }
+                                        if (el.shadowRoot)
+                                            results.push(...scrollShadowTree(el.shadowRoot, depth + 1));
+                                    });
+                                    Array.from(root.children).forEach(child => {
+                                        if (child.shadowRoot)
+                                            results.push(...scrollShadowTree(child.shadowRoot, depth + 1));
+                                    });
+                                } catch(e) {}
+                                return results;
+                            }
+                            scrollShadowTree(document, 0);
+                            return scrolled;
+                        }
+                    """)
+                    if gm_scroll_result:
+                        print(f"  [滚动] GM shadow DOM 滚动: {len(gm_scroll_result)} 个容器")
+            except Exception as e:
+                print(f"  [滚动] GM shadow DOM 扫描异常: {e}")
 
             # 方式3: 多次使用 End 键
             for i in range(5):
