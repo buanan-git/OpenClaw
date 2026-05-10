@@ -9298,18 +9298,20 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - 剪贴板粘贴优先 + evaluate/BaseHandler 兜底
+        """Gemini 输入框填写 - 剪贴板粘贴优先 + execCommand/evaluate/BaseHandler 兜底
 
         C97: 剪贴板粘贴是唯一不依赖 React 事件绑定的写入方式。
-        C105: click timeout 2000→1000, 增加验证重试避免 React 延迟误判, 移除已弃用 execCommand。
+        C105: 增加剪贴板验证重试(3×500ms), 但 click timeout 1000 过紧 + 移除 execCommand 导致无兜底。
+        C106: click 恢复 2000, 保留验证重试, 恢复 execCommand 为兜底。
         """
         self._current_prompt = text
 
         # 方式A: 剪贴板粘贴（不依赖 React 事件模拟，最可靠）
-        # C105: 缩短 click timeout, 增加验证重试应对 React 延迟更新 textContent
+        # C105: 增加验证重试应对 React 延迟更新 textContent (保留)
+        # C106: click timeout 恢复 2000 (C105 1000 过紧导致 click 超时)
         try:
             ClipboardLock.copy_with_lock(text)
-            await input_element.click(timeout=1000)
+            await input_element.click(timeout=2000)
             await asyncio.sleep(0.2)
             await self.page.keyboard.press("Control+a")
             await asyncio.sleep(0.1)
@@ -9323,8 +9325,29 @@ class GeminiHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [Gemini] 剪贴板粘贴失败 ({type(e).__name__})")
 
-        # 方式B: evaluate 设 innerHTML + 派发 InputEvent
-        # (移除已弃用 execCommand('insertText'), C93-C96 已验证 GM 上不可靠)
+        # 方式B: execCommand('insertText') — 浏览器原生，React 识别可靠 (C106: 恢复为兜底, 保持可回退)
+        try:
+            tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
+            if tag_name in ('textarea', 'input'):
+                await input_element.fill(text, timeout=5000)
+                return True
+            else:
+                ok = await input_element.evaluate("""(el, t) => {
+                    const target = el.matches('[contenteditable]')
+                        ? el : el.querySelector('[contenteditable]');
+                    if (!target) return false;
+                    target.focus();
+                    document.execCommand('selectAll', false, null);
+                    document.execCommand('insertText', false, t);
+                    return (target.textContent || '').length > Math.max(t.length * 0.3, 10);
+                }""", text)
+                if ok:
+                    iprint(f"  [Gemini] execCommand 插入验证通过")
+                    return True
+        except Exception as e:
+            iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
+
+        # 方式C: evaluate 设 innerHTML + 派发 InputEvent
         try:
             ok = await input_element.evaluate("""(el, text) => {
                 const target = el.querySelector('[contenteditable]') || el;
@@ -9343,7 +9366,7 @@ class GeminiHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})")
 
-        # 方式C: 回退 BaseHandler 标准 fill()
+        # 方式D: 回退 BaseHandler 标准 fill()
         await super().fill_input(input_element, text)
 
     async def submit_prompt(self, input_element):
