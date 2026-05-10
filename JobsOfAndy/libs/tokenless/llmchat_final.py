@@ -9238,15 +9238,26 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - input_element.evaluate 直接设值优先
+        """Gemini 输入框填写 - click 聚焦后 evaluate 设值优先
 
-        C93: 移除 execCommand（已弃用），改用 input_element.evaluate
-        直接访问元素设 innerHTML + 派发 InputEvent，避免 page.evaluate + activeElement
-        不确定性。验证仅做存在性检查（不比较长度，避免假阴性回退到慢速剪贴板）。
+        C94: 恢复到 C89 已验证结构 — 先 click/focus 使 GM rich-textarea
+        进入编辑状态，再 evaluate 设 innerHTML + InputEvent。移除 execCommand
+        （已弃用），改用 input_element.evaluate 直接访问元素。
+        剪贴板保留为最终兜底，click/timeout=2000 不可省略。
         """
         self._current_prompt = text
 
-        # 方式A: input_element.evaluate 直接设值（绕过 execCommand + page.evaluate 间接性）
+        # 聚焦输入框（GM rich-textarea 需要 click 进入编辑状态）
+        try:
+            await input_element.click(timeout=2000)
+        except Exception:
+            try:
+                await input_element.focus()
+            except Exception:
+                await self.page.evaluate("el => el.focus()", input_element)
+        await asyncio.sleep(0.2)
+
+        # 方式A: evaluate 直接设 innerHTML + 派发 InputEvent（React 能识别）
         try:
             ok = await input_element.evaluate("""(el, text) => {
                 const target = el.querySelector('[contenteditable]') || el;
@@ -9270,9 +9281,9 @@ class GeminiHandler(BaseHandler):
         iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
 
         try:
-            await input_element.focus()
+            await input_element.click(timeout=2000)
         except Exception:
-            pass
+            await self.page.evaluate("el => el.focus()", input_element)
         await asyncio.sleep(0.2)
 
         await self.page.keyboard.press("Control+a")
