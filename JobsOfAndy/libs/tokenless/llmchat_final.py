@@ -761,11 +761,13 @@ async def check_and_close_sidebar(page):
 async def get_page_content(page):
     """获取页面主要内容"""
     try:
+        _url = page.url
+        _is_db = 'doubao.com' in _url
+
         # 尝试多个选择器获取响应内容
         content_selectors = [
             '[class*="segment-assistant"]',  # KM专用（最新响应段）
             '[data-message-author-role="assistant"]',  # Claude.ai 专用
-            '[class*="answerItem"]',  # DB/千问 最新响应
             '.markdown-body',
             '.ds-markdown',
             '[class*="message"]:last-child',
@@ -774,6 +776,11 @@ async def get_page_content(page):
             'main',
             'body'
         ]
+
+        # DB 专用: answerItem 选择器匹配豆包最新响应（C99 添加，C104 修复为仅 DB 生效，
+        # 避免 QW 等平台因意外匹配 answerItem 元素导致内容退化）
+        if _is_db:
+            content_selectors.insert(2, '[class*="answerItem"]')
         
         for selector in content_selectors:
             try:
