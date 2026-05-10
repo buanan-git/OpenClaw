@@ -4645,7 +4645,7 @@ class DoubaoHandler(BaseHandler):
         if pre_content:
             eprint(f"  [预复制] ✅ 快速路径: {len(pre_content)} 字符")
             eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（预复制命中）")
-            return await self.page.locator('body').first
+            return self.page.locator('body').first
 
         # 获取输入框位置，定义统一约束
         input_box = None
@@ -5298,6 +5298,14 @@ class KimiHandler(BaseHandler):
         - 操作栏始终可见，无需 hover 触发
         - 5个图标：Copy, Refresh, Share, Like, Dislike
         """
+        try:
+            return await self._find_copy_buttons_impl(input_element, min_y=min_y)
+        except Exception as e:
+            iprint(f"  [错误] 查找复制按钮失败: {e}")
+            return None
+
+    async def _find_copy_buttons_impl(self, input_element=None, min_y: float = None):
+        """Kimi复制按钮查找实现（被 find_copy_buttons try/except 包装）"""
         iprint(f"\n[{self.platform_name}] 开始查找复制按钮...")
         _find_start = time.time()
 
@@ -5307,7 +5315,7 @@ class KimiHandler(BaseHandler):
         if pre_content:
             iprint(f"  [预复制] ✅ 快速路径: {len(pre_content)} 字符")
             iprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（预复制命中）")
-            return await self.page.locator('body').first
+            return self.page.locator('body').first
 
         # 获取输入框位置，定义统一约束
         input_box = None
@@ -5508,7 +5516,7 @@ class KimiHandler(BaseHandler):
                     iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
                     iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                     try:
-                        return await self.page.locator('body').first
+                        return self.page.locator('body').first
                     except:
                         return None
             except Exception:
@@ -5551,7 +5559,7 @@ class KimiHandler(BaseHandler):
                         iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
                         iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                         try:
-                            return await self.page.locator('body').first
+                            return self.page.locator('body').first
                         except:
                             return None
         except Exception as e:
@@ -6096,7 +6104,7 @@ class QianwenHandler(BaseHandler):
                         self._pre_copied_content = block
                         iprint(f"  [快速DOM] ✅ 通用文本提取: {len(block)} 字符")
                         try:
-                            return await self.page.locator('body').first
+                            return self.page.locator('body').first
                         except:
                             return None
         except Exception:
@@ -6180,7 +6188,7 @@ class QianwenHandler(BaseHandler):
                 iprint(f"  [OK] 已通过页面级'复制为Markdown'获取内容: {len(md_content)} 字符")
                 iprint(f"  [性能] 复制按钮查找(Markdown)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                 try:
-                    return await self.page.locator('body').first
+                    return self.page.locator('body').first
                 except:
                     return None
             iprint("  [错误] 页面级Markdown复制也失败，尝试页面级查找...")
@@ -6262,7 +6270,7 @@ class QianwenHandler(BaseHandler):
                     iprint(f"  [DOM回退-容器] ✅ 从已定位的响应容器提取: {len(text)} 字符")
                     iprint(f"  [性能] 复制按钮查找(容器回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                     try:
-                        return await self.page.locator('body').first
+                        return self.page.locator('body').first
                     except:
                         return None
             except Exception as e:
@@ -6313,7 +6321,7 @@ class QianwenHandler(BaseHandler):
                     iprint(f"  [DOM回退] ✅ 从 {sel} 提取响应: {len(text)} 字符")
                     iprint(f"  [性能] 复制按钮查找(DOM回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                     try:
-                        return await self.page.locator('body').first
+                        return self.page.locator('body').first
                     except:
                         return None
             except Exception:
@@ -6361,7 +6369,7 @@ class QianwenHandler(BaseHandler):
                         iprint(f"  [DOM回退-终极] ✅ 页面扫描提取响应: {len(part.strip())} 字符")
                         iprint(f"  [性能] 复制按钮查找(终极回退)耗时: {(time.time()-_find_start)*1000:.0f}ms")
                         try:
-                            return await self.page.locator('body').first
+                            return self.page.locator('body').first
                         except:
                             return None
         except Exception as e:
