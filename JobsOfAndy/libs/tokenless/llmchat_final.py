@@ -4485,10 +4485,10 @@ class DoubaoHandler(BaseHandler):
         await super().fill_input(input_element, text)
 
     async def submit_prompt(self, input_element):
-        """豆包提交 - JS dispatch Enter + 兜底 keyboard.press + 兜底按钮
+        """豆包提交 - InputEvent insertLineBreak + KeyboardEvent Enter + 兜底
 
-        C93: 用户确认手动 Enter 有效，但 Playwright keyboard.press 的合成事件
-        DB rich-textarea 响应不可靠。改为 JS dispatch KeyboardEvent 最接近真实按键。
+        C96: DB rich-textarea 仅 KeyboardEvent 可能不触发提交（缺少 beforeinput）。
+        改为 dispatch InputEvent('insertLineBreak') 模拟真实 Enter 按键序列。
         """
         iprint("  [豆包] 开始提交 prompt...")
 
@@ -4498,15 +4498,20 @@ class DoubaoHandler(BaseHandler):
             pass
         await asyncio.sleep(0.3)
 
-        # 方式1: JS dispatch Enter（最接近真实按键，DB rich-textarea 可识别）
+        # 方式1: InputEvent insertLineBreak + KeyboardEvent Enter（最接近真实按键）
         try:
             await input_element.evaluate("""el => {
+                // 真实 Enter 生成: keydown → beforeinput(insertLineBreak) → input(insertLineBreak) → keyup
                 el.dispatchEvent(new KeyboardEvent('keydown', {
                     key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
                     bubbles: true, cancelable: true, composed: true
                 }));
-                el.dispatchEvent(new KeyboardEvent('keypress', {
-                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                el.dispatchEvent(new InputEvent('beforeinput', {
+                    inputType: 'insertLineBreak',
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                el.dispatchEvent(new InputEvent('input', {
+                    inputType: 'insertLineBreak',
                     bubbles: true, cancelable: true, composed: true
                 }));
                 el.dispatchEvent(new KeyboardEvent('keyup', {
@@ -9263,19 +9268,20 @@ class GeminiHandler(BaseHandler):
             if tag_name in ('textarea', 'input'):
                 await input_element.fill(text, timeout=5000)
             else:
-                # 先用 selectAll 清空 + insertText 写入（React 可识别）
-                await self.page.evaluate("""text => {
+                # 显式定位 contenteditable 子元素后再 execCommand
+                ok = await input_element.evaluate("""(el, t) => {
+                    const target = el.matches('[contenteditable]')
+                        ? el
+                        : el.querySelector('[contenteditable]');
+                    if (!target) return false;
+                    target.focus();
                     document.execCommand('selectAll', false, null);
-                    document.execCommand('insertText', false, text);
+                    document.execCommand('insertText', false, t);
+                    return (target.textContent || '').length > Math.max(t.length * 0.3, 10);
                 }""", text)
-            await asyncio.sleep(0.1)
-            try:
-                v = await input_element.input_value()
-            except Exception:
-                v = await input_element.text_content() or ""
-            if v and len(v.strip()) >= max(len(text) * 0.3, 10):
-                iprint(f"  [Gemini] execCommand 插入验证通过 ({len(v.strip())} chars)")
-                return True
+                if ok:
+                    iprint(f"  [Gemini] execCommand 插入验证通过")
+                    return True
         except Exception as e:
             iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
 
@@ -9334,11 +9340,10 @@ class GeminiHandler(BaseHandler):
         return True
 
     async def submit_prompt(self, input_element):
-        """Gemini 提交
+        """Gemini 提交 - InputEvent insertLineBreak + keyboard.press + 兜底
 
-        实测 Enter 可直接提交。早期注释"rich-textarea 不支持回车"未经验证，
-        基于此引入的多层按钮查找逻辑反而造成 button:has(svg) 匹配 60+ 按钮、
-        耗时 30s 且点错按钮的 bug。现简化为：Enter → Ctrl+Enter → 按钮查找。
+        C96: keyboard.press("Enter") 的合成事件 GM React 响应不可靠。
+        改用 dispatch InputEvent('insertLineBreak') 更接近真实 Enter 按键序列。
         """
         iprint(f"  [Gemini] 开始提交 prompt...")
 
@@ -9347,11 +9352,40 @@ class GeminiHandler(BaseHandler):
             await input_element.focus()
         except Exception:
             pass
+        await asyncio.sleep(0.2)
 
-        # 方式1: Enter（实测可用，最简单可靠）
+        # 方式1: InputEvent insertLineBreak + KeyboardEvent Enter
+        try:
+            await input_element.evaluate("""el => {
+                const target = el.matches('[contenteditable]')
+                    ? el : el.querySelector('[contenteditable]') || el;
+                target.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                target.dispatchEvent(new InputEvent('beforeinput', {
+                    inputType: 'insertLineBreak',
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                target.dispatchEvent(new InputEvent('input', {
+                    inputType: 'insertLineBreak',
+                    bubbles: true, cancelable: true, composed: true
+                }));
+                target.dispatchEvent(new KeyboardEvent('keyup', {
+                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+                    bubbles: true, cancelable: true, composed: true
+                }));
+            }""")
+            await asyncio.sleep(0.2)
+            iprint(f"  [Gemini] 已 JS dispatch Enter 提交")
+            return True
+        except Exception as e:
+            iprint(f"  [Gemini] JS dispatch Enter 失败: {e}")
+
+        # 方式2: keyboard.press("Enter") — 兜底
         try:
             await self.page.keyboard.press("Enter")
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.3)
             iprint(f"  [Gemini] 已按 Enter 提交")
             return True
         except Exception as e:
