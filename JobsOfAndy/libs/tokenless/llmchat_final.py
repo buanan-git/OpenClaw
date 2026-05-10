@@ -4466,55 +4466,97 @@ class DoubaoHandler(BaseHandler):
         return candidates[0]
 
     async def fill_input(self, input_element, text):
-        """豆包输入框填写 - JS evaluate 优先绕过 Playwright actionability 检查
+        """豆包输入框填写 - 剪贴板粘贴优先（contenteditable/textarea 通用）
 
-        C89 验证: fill_submit 6.1s→3.4s (-44.1%)。DB 的 rich-textarea
-        原生事件监听可识别 InputEvent，无需 Playwright 的 actionability 等待。
+        C97: el.value + InputEvent 对 contenteditable 无效（input_value 返回空）。
+        改为剪贴板粘贴 + evaluate execCommand 兜底，两种方式均不依赖 el.value。
         """
         self._current_prompt = text
+
+        # 方式A: 剪贴板粘贴（contenteditable 和 textarea 通用，不依赖事件模拟）
         try:
-            # 方式A: JS evaluate 直接设值（~50ms，绕过 Playwright 的 scroll/stability 检查）
-            await input_element.evaluate('(el, t) => { el.value = t; el.dispatchEvent(new InputEvent("input", {bubbles: true, cancelable: true, inputType: "insertText", data: t})); el.dispatchEvent(new Event("change", {bubbles: true})); }', text)
-            _v = await input_element.input_value()
+            ClipboardLock.copy_with_lock(text)
+            await input_element.click(timeout=2000)
+            await asyncio.sleep(0.2)
+            await self.page.keyboard.press("Control+a")
+            await asyncio.sleep(0.1)
+            await self.page.keyboard.press("Control+v")
+            await asyncio.sleep(0.3)
+            _v = await self.page.evaluate("el => el.textContent || el.value || ''", input_element)
             if _v and len(_v.strip()) >= max(len(text) * 0.3, 10):
+                iprint(f"  [豆包] 剪贴板粘贴成功 ({len(_v.strip())} chars)")
                 return True
         except Exception:
             pass
 
-        # 方式B: 回退 BaseHandler 标准 fill()
+        # 方式B: execCommand('insertText') — contenteditable 专用
+        try:
+            ok = await input_element.evaluate("""(el, t) => {
+                const target = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+                    ? el : (el.querySelector('[contenteditable]') || el);
+                target.focus();
+                document.execCommand('selectAll', false, null);
+                document.execCommand('insertText', false, t);
+                return (target.textContent || target.value || '').length > Math.max(t.length * 0.3, 10);
+            }""", text)
+            if ok:
+                iprint(f"  [豆包] execCommand 写入成功")
+                return True
+        except Exception:
+            pass
+
+        # 方式C: 回退 BaseHandler 标准 fill()
         await super().fill_input(input_element, text)
 
     async def submit_prompt(self, input_element):
-        """豆包提交 - InputEvent insertLineBreak + KeyboardEvent Enter + 兜底
+        """豆包提交 - 按钮点击优先 + InputEvent/kbd 兜底
 
-        C96: DB rich-textarea 仅 KeyboardEvent 可能不触发提交（缺少 beforeinput）。
-        改为 dispatch InputEvent('insertLineBreak') 模拟真实 Enter 按键序列。
+        C97: 事件模拟（KeyboardEvent/InputEvent）均有 isTrusted=false 限制，
+        DB 可能忽略非可信事件。改为直接点击发送按钮（蓝底圆形+白色向上箭头）。
         """
         iprint("  [豆包] 开始提交 prompt...")
 
+        # 方式1: 点击发送按钮（蓝底圆形 + 白色向上箭头 SVG）
+        send_button_selectors = [
+            # DB 发送按钮特征: 蓝底圆形 + 白色向上箭头 SVG
+            'button:has(svg path):not([class*="icon"])',
+            'button:has(svg)',
+        ]
+        for selector in send_button_selectors:
+            try:
+                btns = self.page.locator(selector)
+                count = await btns.count()
+                # 取最后一个可见的发送按钮（排除其他工具栏按钮）
+                for i in range(count - 1, -1, -1):
+                    btn = btns.nth(i)
+                    if await btn.is_visible(timeout=500):
+                        await btn.click()
+                        iprint(f"  [豆包] 已点击发送按钮 (selector={selector}, idx={i})")
+                        await asyncio.sleep(0.3)
+                        return True
+            except Exception:
+                continue
+
+        # 方式2: InputEvent insertLineBreak + KeyboardEvent Enter（兜底）
         try:
             await input_element.focus()
-        except Exception:
-            pass
-        await asyncio.sleep(0.3)
-
-        # 方式1: InputEvent insertLineBreak + KeyboardEvent Enter（最接近真实按键）
-        try:
+            await asyncio.sleep(0.3)
             await input_element.evaluate("""el => {
-                // 真实 Enter 生成: keydown → beforeinput(insertLineBreak) → input(insertLineBreak) → keyup
-                el.dispatchEvent(new KeyboardEvent('keydown', {
+                const target = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+                    ? el : (el.querySelector('[contenteditable]') || el);
+                target.dispatchEvent(new KeyboardEvent('keydown', {
                     key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
                     bubbles: true, cancelable: true, composed: true
                 }));
-                el.dispatchEvent(new InputEvent('beforeinput', {
+                target.dispatchEvent(new InputEvent('beforeinput', {
                     inputType: 'insertLineBreak',
                     bubbles: true, cancelable: true, composed: true
                 }));
-                el.dispatchEvent(new InputEvent('input', {
+                target.dispatchEvent(new InputEvent('input', {
                     inputType: 'insertLineBreak',
                     bubbles: true, cancelable: true, composed: true
                 }));
-                el.dispatchEvent(new KeyboardEvent('keyup', {
+                target.dispatchEvent(new KeyboardEvent('keyup', {
                     key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
                     bubbles: true, cancelable: true, composed: true
                 }));
@@ -4525,7 +4567,7 @@ class DoubaoHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [豆包] JS dispatch Enter 失败: {e}")
 
-        # 方式2: keyboard.press("Enter") — 兜底
+        # 方式3: keyboard.press("Enter") — 三级兜底
         try:
             await self.page.keyboard.press("Enter")
             await asyncio.sleep(0.3)
@@ -9243,36 +9285,39 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - execCommand 优先 + evaluate/剪贴板兜底
+        """Gemini 输入框填写 - 剪贴板粘贴优先 + execCommand/BaseHandler 兜底
 
-        C95: execCommand('insertText') 虽已弃用但 GM React 合成事件系统
-        能识别其触发的 InputEvent，而 innerHTML + createTextNode 方式
-        React 不响应（C93-C94 反复验证）。evaluate 保留为二级兜底，
-        剪贴板为三级兜底。
+        C97: execCommand/evaluate 均有 isTrusted 不可靠问题（C93-C96 反复验证）。
+        剪贴板粘贴是唯一不依赖 React 事件绑定的写入方式。
         """
         self._current_prompt = text
 
-        # 聚焦输入框（GM rich-textarea 需要 click 进入编辑状态）
+        # 方式A: 剪贴板粘贴（不依赖 React 事件模拟，最可靠）
         try:
+            ClipboardLock.copy_with_lock(text)
             await input_element.click(timeout=2000)
-        except Exception:
-            try:
-                await input_element.focus()
-            except Exception:
-                await self.page.evaluate("el => el.focus()", input_element)
-        await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2)
+            await self.page.keyboard.press("Control+a")
+            await asyncio.sleep(0.1)
+            await self.page.keyboard.press("Control+v")
+            await asyncio.sleep(0.3)
+            v = await self.page.evaluate("el => el.textContent || el.value || ''", input_element)
+            if v and len(v.strip()) >= len(text) * 0.5:
+                iprint(f"  [Gemini] 剪贴板粘贴成功 ({len(v.strip())} chars)")
+                return True
+        except Exception as e:
+            iprint(f"  [Gemini] 剪贴板粘贴失败 ({type(e).__name__})")
 
-        # 方式A: execCommand('insertText') — 浏览器原生，React 合成事件可捕获
+        # 方式B: execCommand('insertText') — 浏览器原生，React 可能识别
         try:
             tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
             if tag_name in ('textarea', 'input'):
                 await input_element.fill(text, timeout=5000)
+                return True
             else:
-                # 显式定位 contenteditable 子元素后再 execCommand
                 ok = await input_element.evaluate("""(el, t) => {
                     const target = el.matches('[contenteditable]')
-                        ? el
-                        : el.querySelector('[contenteditable]');
+                        ? el : el.querySelector('[contenteditable]');
                     if (!target) return false;
                     target.focus();
                     document.execCommand('selectAll', false, null);
@@ -9285,7 +9330,7 @@ class GeminiHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
 
-        # 方式B: evaluate 设 innerHTML + 派发 InputEvent
+        # 方式C: evaluate 设 innerHTML + 派发 InputEvent
         try:
             ok = await input_element.evaluate("""(el, text) => {
                 const target = el.querySelector('[contenteditable]') || el;
@@ -9304,58 +9349,42 @@ class GeminiHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})")
 
-        # 方式C: 剪贴板粘贴（最终兜底）
-        ClipboardLock.copy_with_lock(text)
-        iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
-
-        try:
-            await input_element.click(timeout=2000)
-        except Exception:
-            await self.page.evaluate("el => el.focus()", input_element)
-        await asyncio.sleep(0.2)
-
-        await self.page.keyboard.press("Control+a")
-        await asyncio.sleep(0.1)
-        await self.page.keyboard.press("Control+v")
-        await asyncio.sleep(0.3)
-
-        try:
-            v = await input_element.input_value()
-        except Exception:
-            v = await input_element.text_content() or ""
-        if not v or len(v.strip()) < len(text) * 0.5:
-            iprint(f"  [Gemini] 粘贴验证失败 ({len(v or '')} < 50%)，重试...")
-            await self.page.keyboard.press("Control+a")
-            await asyncio.sleep(0.1)
-            await self.page.keyboard.press("Control+v")
-            await asyncio.sleep(0.3)
-            try:
-                v2 = await input_element.input_value()
-            except Exception:
-                v2 = await input_element.text_content() or ""
-            if not v2 or len(v2.strip()) < len(text) * 0.5:
-                iprint(f"  [Gemini] 重试粘贴仍失败")
-                return False
-        iprint(f"  [Gemini] 粘贴验证通过")
-        return True
+        # 方式D: 回退 BaseHandler 标准 fill()
+        await super().fill_input(input_element, text)
 
     async def submit_prompt(self, input_element):
-        """Gemini 提交 - InputEvent insertLineBreak + keyboard.press + 兜底
+        """Gemini 提交 - 按钮点击优先 + InputEvent/kbd 兜底
 
-        C96: keyboard.press("Enter") 的合成事件 GM React 响应不可靠。
-        改用 dispatch InputEvent('insertLineBreak') 更接近真实 Enter 按键序列。
+        C97: keyboard.press("Enter")/InputEvent dispatch 均有 isTrusted 限制。
+        改为直接点击发送按钮（aria-label="Send" 或输入区域最右按钮）。
         """
         iprint(f"  [Gemini] 开始提交 prompt...")
 
-        # 确保提交前焦点在输入框
+        # 方式1: 点击发送按钮（最可靠，不依赖事件模拟）
+        send_button_selectors = [
+            'button[aria-label*="Send"]',
+            'button[aria-label*="发送"]',
+            'button[aria-label*="Submit"]',
+            'button[type="submit"]',
+            '[class*="send-button"]',
+            '[class*="submit-button"]',
+            'button:has(svg)',
+        ]
+        for selector in send_button_selectors:
+            try:
+                btn = self.page.locator(selector).last
+                if await btn.is_visible(timeout=500):
+                    await btn.click()
+                    iprint(f"  [Gemini] 已点击发送按钮: {selector}")
+                    await asyncio.sleep(0.3)
+                    return True
+            except Exception:
+                continue
+
+        # 方式2: InputEvent insertLineBreak + KeyboardEvent Enter（兜底）
         try:
             await input_element.focus()
-        except Exception:
-            pass
-        await asyncio.sleep(0.2)
-
-        # 方式1: InputEvent insertLineBreak + KeyboardEvent Enter
-        try:
+            await asyncio.sleep(0.2)
             await input_element.evaluate("""el => {
                 const target = el.matches('[contenteditable]')
                     ? el : el.querySelector('[contenteditable]') || el;
@@ -9382,7 +9411,7 @@ class GeminiHandler(BaseHandler):
         except Exception as e:
             iprint(f"  [Gemini] JS dispatch Enter 失败: {e}")
 
-        # 方式2: keyboard.press("Enter") — 兜底
+        # 方式3: keyboard.press("Enter") — 三级兜底
         try:
             await self.page.keyboard.press("Enter")
             await asyncio.sleep(0.3)
