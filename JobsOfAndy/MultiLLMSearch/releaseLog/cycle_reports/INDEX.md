@@ -73,7 +73,17 @@
 | **85** | **2026-05-09** | **68.5% (37/54) quality, 42/42=100% WEB** | **skipped** | **Chrome崩溃修复验证通过✅**; GM DOM insertText 50%有效⚠️(fill_submit 12,356ms双峰); DB copy_find 5,359ms持平; post-submit scroll 节约~1.8s/次; KM 3,732ms🏆持续<5s; 7p total 71,038ms(-50.3% vs C52) | **test_done** — GM fill_input rich-textarea 修复 C86 |
 | **86** | **2026-05-09** | **FORCE_DONE ⛔** | **—** | GM fill_input rich-textarea 修复未验证 — qa 锁 testing 时未更新 ts(仍为12:50)，45min 底线防守触发。 | **FORCE_DONE** — 重交为 C87 |
 | **87** | **2026-05-09** | **FORCE_DONE ⛔** | **—** | qa 连续第二次失联（C86+C87），GM fill_input 修复仍未验证。 | **FORCE_DONE** — 重交为 C88 |
-| **88** | **2026-05-09** | **⏳ 待测试** | **⏳** | **C86/C87 零变更重交** — GM fill_input rich-textarea 自定义元素支持; 预期 GM 有效基线 ~10,000ms | **code_ready** — 等待 cc4qa C88 测试 |
+| **88** | **2026-05-09** | **96.3% (52/54) quality, 54/54 raw** | **skipped** | GM fill_submit avg 11,502ms(−6.9%)，3/6 仍回退 ClipboardLock。7p total 87,743ms(+30.1% vs C85)环境退化 | **test_done** — GM execCommand 覆盖率不足 50%<br>**↓↓ 用户人工观察 ↓↓** DB 响应 <10s 但检测空转 160s 超时；copy_find 历史坐标从未命中 |
+| **89** | **2026-05-09** | **92.6% (50/54) raw, 90.7% (49/54) quality** | **skipped** | ① DB fill_submit JS evaluate 6,107→3,415ms✅🏆 ② scrollTo移除INCONCLUSIOUS⚠️ ③ GM fill_submit 11,502→9,386ms(-18.4%)✅部分有效 ④ **BaseHandler通用改动破坏DS**(React不识别Event) — 后续由C90 DB专用handler修复 | **test_done** → C90 五项修复 |
+| **90** | **2026-05-09** | **98.1% (53/54) raw, 94.4% (51/54) quality** | **skipped** | **五项修正全部VERIFIED**: ①BaseHandler JS evaluate回退(DS修复)✅ ②scrollTo跳过GM✅ ③GM fill_input简化✅ ④Chrome wmic过滤✅ ⑤DB专用fill_input(保留C89 -44.1%收益)✅; 7p total 62,849ms(-10.2%); DB copy_find 4.6-8.0s为主瓶颈 | **VERIFIED** — 下轮: DB copy_find 专项优化 |
+| **91** | **2026-05-09** | **⏳ code_ready** | **⏳** | **三项优化**: P0 预复制快速路径(参考KM已验模式,预期4.6-8.0s→~0ms), P1 移除冗余Step 2(-37行,预期节省1-3s), P2 db_x_min -150→-200 | ⏳ 等待 cc4qa 执行测试 |
+| **92** | **2026-05-10** | **SMOKE FAILED** ❌ | — | **三项针对性修复**: ①DB submit_prompt focus+Enter+button(首次验证失败) ②QW URL双导航消除 ③CD/GPT need_new_chat 10min缓存。Smoke: DB submit_failed 0/1→无全量UAT | **回退修复** → C93 JS dispatch KeyboardEvent |
+| **93** | **2026-05-10** | **SMOKE PARTIAL** ⚠️ | — | ①DB submit_prompt JS dispatch KeyboardEvent ✅(重试后4.2s) ②GM fill_input 简化(移除execCommand) ❌ 2/2 timeout | **回退修复** → C94 GM click/focus恢复 |
+| **94** | **2026-05-10** | **FORCE_DONE** ⛔ | — | GM fill_input 恢复click/focus前置 — qa锁定后未完成测试 | **回退修复** → C95 execCommand恢复 |
+| **95** | **2026-05-10** | **SMOKE FAILED** ❌ | — | ①GM fill_input execCommand恢复为主路径 ②RETRY_TIMEOUT动态化(300s→60/120/180s)。Smoke: DB/GM/GPT/CD timeout 5/9—首次尝试提交不可靠 | **C96** → InputEvent insertLineBreak |
+| **96** | **2026-05-10** | **❌ 5/9 smoke** | — | ①DB submit_prompt InputEvent insertLineBreak(**isTrusted=false无效❌**) ②GM contenteditable定位+execCommand(**React不识别❌**). 5/9同C95, DB/GM/GPT/CD timeout | **C97** → 剪贴板粘贴+按钮点击 |
+| **97** | **2026-05-10** | **测试丢失** ⚠️ | — | C97 零变更重交: 剪贴板粘贴+按钮点击。qa 会话上下文丢失，测试未实际执行 | **C98** → C97 零变更重交 |
+| **98** | **2026-05-10** | **90.7% (49/54)** | skipped | **DB 提交通道验证通过✅** — fill_submit 4,538ms(6/6首次成功). **根因发现**: DB 复制历史输出 = `_pre_copied_content` 在 PATH 2 未设置 + `get_page_content` 缺 answerItem 选择器. GM 5/6 timeout(平台慢94.7s). | **C99** → fix DB 复制(2项修复已实施) |
 
 ---
 

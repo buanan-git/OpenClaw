@@ -765,6 +765,7 @@ async def get_page_content(page):
         content_selectors = [
             '[class*="segment-assistant"]',  # KM专用（最新响应段）
             '[data-message-author-role="assistant"]',  # Claude.ai 专用
+            '[class*="answerItem"]',  # DB/千问 最新响应
             '.markdown-body',
             '.ds-markdown',
             '[class*="message"]:last-child',
@@ -8254,9 +8255,13 @@ async def main():
         print(f"###MONITOR###{{\"stage\":\"response_complete\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{length}}}", flush=True)
 
         # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
-        # 使用 _response_page_content 而非 _pre_copied_content，因为 find_copy_buttons 会重置后者
+        # _response_page_content: 最终回退（所有按钮尝试失败后使用）
+        # _pre_copied_content: DB/DoubaoHandler 的 find_copy_buttons 会优先检查此字段实现 O(1) 快速路径
+        #   注意：QW 的 find_copy_buttons 会重置 _pre_copied_content (line 5948)，不影响 DB
         if content:
             handler._response_page_content = content
+            if not getattr(handler, '_pre_copied_content', None):
+                handler._pre_copied_content = content
             print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
 
         # 保存预加载管理器供后续使用
