@@ -9238,12 +9238,12 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - click 聚焦后 evaluate 设值优先
+        """Gemini 输入框填写 - execCommand 优先 + evaluate/剪贴板兜底
 
-        C94: 恢复到 C89 已验证结构 — 先 click/focus 使 GM rich-textarea
-        进入编辑状态，再 evaluate 设 innerHTML + InputEvent。移除 execCommand
-        （已弃用），改用 input_element.evaluate 直接访问元素。
-        剪贴板保留为最终兜底，click/timeout=2000 不可省略。
+        C95: execCommand('insertText') 虽已弃用但 GM React 合成事件系统
+        能识别其触发的 InputEvent，而 innerHTML + createTextNode 方式
+        React 不响应（C93-C94 反复验证）。evaluate 保留为二级兜底，
+        剪贴板为三级兜底。
         """
         self._current_prompt = text
 
@@ -9257,7 +9257,29 @@ class GeminiHandler(BaseHandler):
                 await self.page.evaluate("el => el.focus()", input_element)
         await asyncio.sleep(0.2)
 
-        # 方式A: evaluate 直接设 innerHTML + 派发 InputEvent（React 能识别）
+        # 方式A: execCommand('insertText') — 浏览器原生，React 合成事件可捕获
+        try:
+            tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
+            if tag_name in ('textarea', 'input'):
+                await input_element.fill(text, timeout=5000)
+            else:
+                # 先用 selectAll 清空 + insertText 写入（React 可识别）
+                await self.page.evaluate("""text => {
+                    document.execCommand('selectAll', false, null);
+                    document.execCommand('insertText', false, text);
+                }""", text)
+            await asyncio.sleep(0.1)
+            try:
+                v = await input_element.input_value()
+            except Exception:
+                v = await input_element.text_content() or ""
+            if v and len(v.strip()) >= max(len(text) * 0.3, 10):
+                iprint(f"  [Gemini] execCommand 插入验证通过 ({len(v.strip())} chars)")
+                return True
+        except Exception as e:
+            iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
+
+        # 方式B: evaluate 设 innerHTML + 派发 InputEvent
         try:
             ok = await input_element.evaluate("""(el, text) => {
                 const target = el.querySelector('[contenteditable]') || el;
@@ -9274,9 +9296,9 @@ class GeminiHandler(BaseHandler):
                 iprint(f"  [Gemini] evaluate 设值成功 ({len(text)} chars)")
                 return True
         except Exception as e:
-            iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})，降级到剪贴板")
+            iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})")
 
-        # 方式B: 剪贴板粘贴（回退）
+        # 方式C: 剪贴板粘贴（最终兜底）
         ClipboardLock.copy_with_lock(text)
         iprint(f"  [Gemini] 剪贴板写入 {len(text)} 字符（使用锁）")
 

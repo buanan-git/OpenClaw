@@ -566,7 +566,7 @@ def _extract_card_error(card) -> str:
         return ""
 
 
-def retry_all_failed_platforms(page: Page, platform_results: dict, round_num=1, prompt_idx=0) -> dict:
+def retry_all_failed_platforms(page: Page, platform_results: dict, round_num=1, prompt_idx=0, retry_timeout=None) -> dict:
     """
     对所有状态为 error/timeout 的平台执行重试。
     跳过 SKIP_RETRY_PLATFORMS 中已知永久失败的平台。
@@ -585,11 +585,17 @@ def retry_all_failed_platforms(page: Page, platform_results: dict, round_num=1, 
     if not failed:
         return platform_results
 
+    # retry_timeout=0 表示不重试（smoke mode）
+    if retry_timeout is not None and retry_timeout <= 0:
+        log(f"  [重试] 跳过 {len(failed)} 个失败平台 (smoke mode 首次失败即最终判定)")
+        return platform_results
+
     log(f"  [重试] 对 {len(failed)} 个失败平台执行重试: {list(failed.keys())}")
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_before_retry_{timestamp_tag()}.png"))
 
     for plat in list(failed.keys()):
-        retry_result = retry_failed_platform(page, plat)
+        t_out = retry_timeout if retry_timeout is not None else RETRY_TIMEOUT
+        retry_result = retry_failed_platform(page, plat, timeout=t_out)
         log(f"  [{plat}] 重试结果: {retry_result['status']}" +
             (f" ({retry_result['content_length']}字符, {retry_result['elapsed']}s)"
              if retry_result['status'] == 'done' else f" — {retry_result.get('error', '')[:60]}"))
@@ -792,7 +798,7 @@ def _fetch_per_platform_timing(search_id: str) -> dict:
         return {}
 
 
-def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_timeout=PLATFORM_TIMEOUT, platforms=None, skip_aggregation=False):
+def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_timeout=PLATFORM_TIMEOUT, platforms=None, skip_aggregation=False, retry_timeout=None):
     """
     通过 Playwright 操作 UI 执行一次完整搜索验证流程（带节点耗时记录）：
 
@@ -875,7 +881,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
     platform_results = wait_for_results(page, timeout=prompt_timeout)
 
     # Step 6: 对失败平台重试
-    platform_results = retry_all_failed_platforms(page, platform_results, round_num, prompt_idx)
+    platform_results = retry_all_failed_platforms(page, platform_results, round_num, prompt_idx, retry_timeout=retry_timeout)
     nt.mark('all_platforms_done')
 
     page.screenshot(path=str(SCREENSHOT_DIR / f"round{round_num}_{prompt_idx}_cards_done_{tag}.png"))
@@ -966,7 +972,7 @@ def search_by_ui(page: Page, prompt: str, round_num=1, prompt_idx=0, prompt_time
 
 # ==================== 主测试流程 ====================
 
-def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, fix_mode=False, platforms=None, skip_aggregation=False, core_prompts=True):
+def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, fix_mode=False, platforms=None, skip_aggregation=False, core_prompts=True, smoke_mode=False):
     """
     主测试入口 — 使用 Playwright 打开浏览器操作 UI
 
@@ -1073,13 +1079,18 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
 
             # 每轮随机打乱 prompt
             round_prompts = shuffle_prompts(prompts)
-            # 核心 prompt 集：使用全部 6 个；完整 TEST_PROMPTS 集：随机选 3 个
-            if not core_prompts and len(prompts) > 6:
-                round_count = min(3, len(round_prompts))
-                round_prompts = round_prompts[:round_count]
+            # smoke mode: 只测 black_hole（短 prompt，快速验证）
+            if smoke_mode:
+                round_prompts = [p for p in round_prompts if p["id"] == "black_hole"]
+                log(f"  烟雾测试模式: 仅用 black_hole prompt, platforms={platforms or '默认'}")
             else:
-                round_count = len(round_prompts)
-                round_prompts = round_prompts[:round_count]
+                # 核心 prompt 集：使用全部 6 个；完整 TEST_PROMPTS 集：随机选 3 个
+                if not core_prompts and len(prompts) > 6:
+                    round_count = min(3, len(round_prompts))
+                    round_prompts = round_prompts[:round_count]
+                else:
+                    round_count = len(round_prompts)
+                    round_prompts = round_prompts[:round_count]
             log(f"  本轮随机选用 {len(round_prompts)}/{len(prompts)} 个 prompt: {[p['id'] for p in round_prompts]}")
 
             for idx, prompt_case in enumerate(round_prompts, 1):
@@ -1091,12 +1102,19 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                 log(f"{'='*60}")
 
                 try:
+                    # smoke mode: 不重试，首次结果即最终判定
+                    if smoke_mode:
+                        _fix_mode = True
+                        retry_timeout = 0  # 0 = 不重试
+                    else:
+                        _fix_mode = fix_mode
+                        retry_timeout = prompt_timeout
                     # 超时策略：fix_mode 用动态超时(短60s/中120s/长180s)，normal 模式用固定 160s
-                    if fix_mode:
+                    if _fix_mode:
                         prompt_timeout = PROMPT_LENGTH_TIMEOUT.get(prompt_case["length"], PLATFORM_TIMEOUT)
                     else:
                         prompt_timeout = PLATFORM_TIMEOUT
-                    log(f"  => 超时: {prompt_timeout}s ({'动态' if fix_mode else '固定'}, prompt长度: {prompt_case['length']})")
+                    log(f"  => 超时: {prompt_timeout}s ({'动态' if _fix_mode else '固定'}, prompt长度: {prompt_case['length']})")
                     result = search_by_ui(
                         page=page,
                         prompt=prompt_text,
@@ -1105,6 +1123,7 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                         prompt_timeout=prompt_timeout,
                         platforms=platforms,
                         skip_aggregation=skip_aggregation,
+                        retry_timeout=retry_timeout,
                     )
                 except Exception as e:
                     log(f"[ERROR] search_by_ui 异常: {e}")
@@ -1148,6 +1167,11 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
                 agg_status = result.get("aggregate", {}).get("status", "N/A")
                 log(f"  => 平台: {done}/{total} 成功 | 聚合: {agg_status}")
 
+                # smoke mode 快速失败：首个 prompt 全平台失败则立即中止
+                if smoke_mode and done == 0 and total > 0:
+                    log(f"  [SMOKE] 首个 prompt 全平台失败 ({done}/{total})，中止本轮后续测试")
+                    break
+
             # 轮次汇总
             log(f"\n{'='*60}")
             log(f"第 {round_num} 轮汇总:")
@@ -1170,7 +1194,15 @@ def run_uat_test(rounds=1, prompt_ids=None, headless=False, keep_browser=False, 
             log("浏览器已保留（keep_browser 模式），下次测试会复用此标签页")
 
     # 统计汇总
-    return _build_summary(all_results, prompts, rounds)
+    summary = _build_summary(all_results, prompts, rounds, smoke_mode=smoke_mode)
+
+    if smoke_mode:
+        verdict = summary["smoke_test"]
+        log(f"\n{'='*60}")
+        log(f"[SMOKE] {verdict} — {summary['successful_tests']}/{summary['total_tests']} 通过")
+        log(f"{'='*60}")
+
+    return summary
 
 
 def _build_empty_result(error_msg):
@@ -1242,7 +1274,7 @@ def _assess_content_quality(status, content_length, prompt_text):
     return True, "valid"
 
 
-def _build_summary(all_results, prompts, rounds):
+def _build_summary(all_results, prompts, rounds, smoke_mode=False):
     """汇总所有轮次结果并输出报告，含内容质量验证"""
     # 构建 prompt_id -> prompt_text 映射
     prompt_dict = {p["id"]: p["text"] for p in prompts}
@@ -1307,7 +1339,18 @@ def _build_summary(all_results, prompts, rounds):
             for plat in res.get("platform_results", {}).keys()
         )),
         "effective_baselines": _aggregate_effective_baselines(all_results),
+        "smoke_test": None,
     }
+
+    # smoke mode 判定：全部平台成功=PASS，任一失败=FAILED
+    if smoke_mode:
+        all_ok = all(
+            r.get("status") == "done"
+            for round_data in all_results.values()
+            for res in round_data.values()
+            for r in res.get("platform_results", {}).values()
+        )
+        summary["smoke_test"] = "PASS" if all_ok else "FAILED"
 
     _output_report(summary, all_results)
     return summary
@@ -1366,6 +1409,8 @@ def main():
                         help="指定测试平台列表（如 CD DB），默认=全部WEB平台")
     parser.add_argument("--skip-aggregation", action="store_true", default=False,
                         help="跳过聚合分析等待（聚合功能已稳定，无需重复验证）")
+    parser.add_argument("--smoke-mode", action="store_true", default=False,
+                        help="Smoke test模式: 1个短prompt×受改动平台，快速验证失败即中止")
     parser.add_argument("--no-core-prompts", action="store_true", default=False,
                         help="禁用核心6 prompt集，使用完整 TEST_PROMPTS 集")
     args = parser.parse_args()
@@ -1373,7 +1418,7 @@ def main():
     # --headed 优先于 --headless
     headless = not args.headed if args.headed else args.headless
 
-    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser, fix_mode=args.fix_mode, platforms=args.platforms, skip_aggregation=args.skip_aggregation, core_prompts=not args.no_core_prompts)
+    run_uat_test(rounds=args.rounds, prompt_ids=args.prompt_id, headless=headless, keep_browser=args.keep_browser, fix_mode=args.fix_mode, platforms=args.platforms, skip_aggregation=args.skip_aggregation, core_prompts=not args.no_core_prompts, smoke_mode=args.smoke_mode)
 
 
 if __name__ == "__main__":
