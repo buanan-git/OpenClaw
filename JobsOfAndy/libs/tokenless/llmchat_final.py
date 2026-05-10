@@ -7519,8 +7519,9 @@ async def main():
     time_since_last = (time.time() - last_request_time) if last_request_time > 0 else 0
     REFRESH_INTERVAL = 600  # 10分钟 = 600秒（Cycle 46: 300→600，消除 UAT 6 prompt × 9 平台全量回归中不必要的 reload）
 
-    # ChatGPT/Claude 需要开始新对话（不能在旧对话中继续）
-    need_new_chat = (any(domain in target_url for domain in ['chatgpt.com', 'claude.ai'])
+    # ChatGPT/Claude/豆包 需要开始新对话（不能在旧对话中继续）
+    # 豆包: 同一个会话积累 43+ 次搜索后上下文膨胀导致响应 >60s
+    need_new_chat = (any(domain in target_url for domain in ['chatgpt.com', 'claude.ai', 'doubao.com'])
                      and (last_request_time == 0 or time_since_last > REFRESH_INTERVAL))
     # 强制刷新：由 multi_search.py 通过 --refresh-page 参数传入
     force_refresh = getattr(args, 'refresh_page', False)
