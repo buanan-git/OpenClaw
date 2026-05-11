@@ -764,9 +764,91 @@ async def get_page_content(page):
         _url = page.url
         _is_db = 'doubao.com' in _url
 
+        # ===== 平台专用 JS evaluate 快速路径（穿透 shadow DOM）=====
+        # Playwright page.locator().all() 无法穿透 shadow DOM，而
+        # page.evaluate() 中的 document.querySelectorAll() 可以。
+        #
+        # KM: [class*="segment-assistant"] 在 shadow DOM 内 → JS evaluate
+        if 'kimi.com' in _url or 'kimi.moonshot.cn' in _url:
+            try:
+                km_text = await page.evaluate("""() => {
+                    const segments = document.querySelectorAll('[class*="segment-assistant"]');
+                    if (segments.length > 0) {
+                        const last = segments[segments.length - 1];
+                        const text = last.innerText || last.textContent || '';
+                        if (text.trim().length > 20) return text.trim();
+                    }
+                    return null;
+                }""")
+                if km_text:
+                    return km_text
+            except Exception:
+                pass
+
+        # DB: answerItem 容器包含 prompt+response 整个对话，需取 markdown 子容器
+        if _is_db:
+            try:
+                db_text = await page.evaluate("""() => {
+                    const items = document.querySelectorAll('[class*="answerItem"]');
+                    if (items.length > 0) {
+                        const last = items[items.length - 1];
+                        // 优先找 markdown 渲染容器（AI 响应内容）
+                        const md = last.querySelector('.markdown-body, .ds-markdown, [class*="markdown"]');
+                        if (md) {
+                            const text = md.innerText || md.textContent || '';
+                            if (text.trim().length > 20) return text.trim();
+                        }
+                        // 兜底：返回最后一个 answerItem 的整体文本
+                        const text = last.innerText || last.textContent || '';
+                        if (text.trim().length > 20) return text.trim();
+                    }
+                    return null;
+                }""")
+                if db_text:
+                    return db_text
+            except Exception:
+                pass
+
+        # GM: shadow DOM 深度穿透，获取最新响应的文本内容
+        if 'gemini.google.com' in _url:
+            try:
+                gm_text = await page.evaluate("""() => {
+                    // 1. model-response shadow DOM
+                    const mr = document.querySelector('model-response:last-of-type');
+                    if (mr && mr.shadowRoot) {
+                        const text = mr.shadowRoot.textContent || '';
+                        if (text.trim().length > 20) return text.trim();
+                    }
+                    // 2. chat-turn-container shadow DOM
+                    const ct = document.querySelector('chat-turn-container:last-of-type');
+                    if (ct && ct.shadowRoot) {
+                        const text = ct.shadowRoot.textContent || '';
+                        if (text.trim().length > 20) return text.trim();
+                    }
+                    // 3. 全量 shadow DOM 穿透
+                    function collectShadowText(root, depth) {
+                        if (depth > 8) return '';
+                        let text = '';
+                        try {
+                            root.querySelectorAll('*').forEach(el => {
+                                if (el.shadowRoot)
+                                    text += collectShadowText(el.shadowRoot, depth + 1);
+                            });
+                        } catch(e) {}
+                        return text;
+                    }
+                    const shadowText = collectShadowText(document, 0);
+                    if (shadowText.trim().length > 50) return shadowText.trim();
+                    return null;
+                }""")
+                if gm_text:
+                    return gm_text
+            except Exception:
+                pass
+
         # 尝试多个选择器获取响应内容
         content_selectors = [
-            '[class*="segment-assistant"]',  # KM专用（最新响应段）
+            '[class*="segment-assistant"]',  # KM专用（最新响应段，Python fallback）
             '[data-message-author-role="assistant"]',  # Claude.ai 专用
             '.markdown-body',
             '.ds-markdown',
@@ -779,6 +861,7 @@ async def get_page_content(page):
 
         # DB 专用: answerItem 选择器匹配豆包最新响应（C99 添加，C104 修复为仅 DB 生效，
         # 避免 QW 等平台因意外匹配 answerItem 元素导致内容退化）
+        # 注：JS evaluate 快速路径已优先处理 DB，此处仅作 Python 兜底
         if _is_db:
             content_selectors.insert(2, '[class*="answerItem"]')
         # QW 专用: 同 DB，千问也使用 answerItem 类名标识响应区域
@@ -1315,6 +1398,8 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _ds_stable_upgraded = False
     last_log_time = time.time()
     last_meaningful_change_time = time.time()  # 最近一次实质增长（>=MIN_NEW_CONTENT）的时间
+    # GM 虚拟滚动：独立于日志间隔，每 3s 滚动 shadow DOM 容器以触发虚拟渲染
+    last_gm_scroll_time = time.time()
     # GM/DB 批量 DOM 提交：生成信号进入 Phase 2 时内容尚未写入 DOM，使用长噪音窗口等待内容出现
     NOISE_STABLE_SECS = 120 if _is_gm else 90 if _is_db else 30
 
@@ -1341,6 +1426,47 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             _ds_stable_upgraded = True
             no_change_count = 0  # 新窗口需重新积累稳定计数
 
+        # GM 专用：每 3s 滚动 shadow DOM 容器触发虚拟渲染（独立于日志间隔）
+        if _is_gm and time.time() - last_gm_scroll_time >= 3:
+            last_gm_scroll_time = time.time()
+            try:
+                await page.evaluate("""
+                    () => {
+                        // 1. 滚动主聊天容器（如 .conversation-container, [role="main"] 等）
+                        const containers = document.querySelectorAll(
+                            '[class*="chat"],[class*="conversation"],[class*="message-list"],' +
+                            '[class*="scroll"],[role="main"],[role="log"]');
+                        containers.forEach(c => {
+                            if (c.scrollHeight > c.clientHeight + 10)
+                                c.scrollTop = c.scrollHeight;
+                        });
+                        // 2. 滚动 model-response shadow DOM
+                        const lastTurn = document.querySelector('model-response:last-of-type');
+                        if (lastTurn && lastTurn.shadowRoot) {
+                            const scrollables = lastTurn.shadowRoot.querySelectorAll(
+                                '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
+                            scrollables.forEach(el => {
+                                if (el.scrollHeight > el.clientHeight + 50)
+                                    el.scrollTop = el.scrollHeight;
+                            });
+                        }
+                        // 3. 滚动 chat-turn-container shadow DOM
+                        const chatTurns = document.querySelectorAll('chat-turn-container:last-of-type');
+                        chatTurns.forEach(turn => {
+                            if (turn.shadowRoot) {
+                                const ss = turn.shadowRoot.querySelectorAll(
+                                    '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
+                                ss.forEach(el => {
+                                    if (el.scrollHeight > el.clientHeight + 50)
+                                        el.scrollTop = el.scrollHeight;
+                                });
+                            }
+                        });
+                    }
+                """)
+            except Exception:
+                pass
+
         # 每10秒输出一次状态，并滚动到底部（应对 Gemini 等懒加载平台）
         if time.time() - last_log_time >= 10:
             new_content_len = current_length - baseline_length
@@ -1348,25 +1474,8 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             last_log_time = time.time()
             # 定期滚动到底，确保懒加载平台内容全部加载到 DOM
             # C89: DB 跳过 — SPA 页面 scrollTo 触发历史懒加载，重置稳定计数
-            # GM: 不滚动主窗口（触发历史懒加载），改滚动 shadow DOM 聊天容器触发虚拟渲染
-            if _is_gm:
-                try:
-                    await page.evaluate("""
-                        () => {
-                            const lastTurn = document.querySelector('model-response:last-of-type');
-                            if (lastTurn && lastTurn.shadowRoot) {
-                                const scrollables = lastTurn.shadowRoot.querySelectorAll(
-                                    '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
-                                scrollables.forEach(el => {
-                                    if (el.scrollHeight > el.clientHeight + 50)
-                                        el.scrollTop = el.scrollHeight;
-                                });
-                            }
-                        }
-                    """)
-                except Exception:
-                    pass
-            elif not _is_db:
+            # GM: 由上方独立 3s 滚动处理，此处跳过避免重复
+            if not _is_gm and not _is_db:
                 try:
                     await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                 except Exception:
