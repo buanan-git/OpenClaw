@@ -781,18 +781,26 @@ async def get_page_content(page):
         # 避免 QW 等平台因意外匹配 answerItem 元素导致内容退化）
         if _is_db:
             content_selectors.insert(2, '[class*="answerItem"]')
-        
+        # QW 专用: 同 DB，千问也使用 answerItem 类名标识响应区域
+        elif 'qianwen.com' in _url or 'tongyi.aliyun.com' in _url:
+            content_selectors.insert(2, '[class*="answerItem"]')
+
         for selector in content_selectors:
             try:
                 elements = await page.locator(selector).all()
                 if elements:
-                    # 取最后一个元素（最新响应）。不检查 is_visible。
-                    # JS 版 get_response_length() 也不加 is_visible 过滤，
-                    # Python 版加过滤会导致多轮对话中视口外的正确响应被跳过，fallthrough 到 body。
+                    # 取最后一个元素（最新响应）
                     element = elements[-1]
-                    text = await element.text_content() or ""
-                    if text.strip():
-                        return text
+                    # 先滚动到视口，确保可见性检查正确（多轮对话中最新响应可能在视口外）
+                    try:
+                        await element.scroll_into_view_if_needed(timeout=1000)
+                        await asyncio.sleep(0.2)
+                    except:
+                        pass
+                    if await element.is_visible(timeout=500):
+                        text = await element.text_content() or ""
+                        if text.strip():
+                            return text
             except:
                 continue
         
@@ -1339,8 +1347,26 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             print(f"  [等待中] 已加载 {elapsed:.1f}秒, 响应内容长度: {current_length} (新增: {new_content_len}), 稳定次数: {no_change_count}/{stable_required}")
             last_log_time = time.time()
             # 定期滚动到底，确保懒加载平台内容全部加载到 DOM
-            # C89: DB/GM 跳过 — SPA/Shadow DOM 页面 scrollTo 触发历史懒加载，重置稳定计数
-            if not _is_db and not _is_gm:
+            # C89: DB 跳过 — SPA 页面 scrollTo 触发历史懒加载，重置稳定计数
+            # GM: 不滚动主窗口（触发历史懒加载），改滚动 shadow DOM 聊天容器触发虚拟渲染
+            if _is_gm:
+                try:
+                    await page.evaluate("""
+                        () => {
+                            const lastTurn = document.querySelector('model-response:last-of-type');
+                            if (lastTurn && lastTurn.shadowRoot) {
+                                const scrollables = lastTurn.shadowRoot.querySelectorAll(
+                                    '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
+                                scrollables.forEach(el => {
+                                    if (el.scrollHeight > el.clientHeight + 50)
+                                        el.scrollTop = el.scrollHeight;
+                                });
+                            }
+                        }
+                    """)
+                except Exception:
+                    pass
+            elif not _is_db:
                 try:
                     await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                 except Exception:
@@ -7288,8 +7314,8 @@ async def main():
             print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"browser_launch_failed\"}}", flush=True)
             return
         iprint("[浏览器] 等待浏览器加载...")
-        # Gemini 新浏览器需要更长时间加载 cookie/session
-        wait_time = 15 if 'gemini.google.com' in target_url else 5
+        # Gemini COOKIE 恢复需要一点时间
+        wait_time = 2 if 'gemini.google.com' in target_url else 1
         await asyncio.sleep(wait_time)
 
     page = browser_manager.page
@@ -7320,7 +7346,7 @@ async def main():
             print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f}}}", flush=True)
         except Exception as e:
             iprint(f"导航超时: {e}")
-        await asyncio.sleep(3)
+        await asyncio.sleep(1)
     elif force_refresh:
         # 强制刷新（首次搜索 / 用户重试 / 间隔60分钟）
         iprint(f"\n[刷新] 强制刷新页面（忽略间隔限制）...")
@@ -7338,7 +7364,7 @@ async def main():
                 print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"reload_goto\"}}", flush=True)
             except Exception as e2:
                 iprint(f"重新导航也失败: {e2}")
-        await asyncio.sleep(3)
+        await asyncio.sleep(1)
     elif not browser_connected:
         # 新启动浏览器且已在目标页面
         iprint(f"\n[页面] 新浏览器已在目标页面")
@@ -7359,7 +7385,7 @@ async def main():
                 print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"refresh_interval_goto\"}}", flush=True)
             except Exception as e2:
                 iprint(f"重新导航也失败: {e2}")
-        await asyncio.sleep(3)
+        await asyncio.sleep(1)
     else:
         # 复用浏览器，间隔≤5分钟，同一会话，不刷新
         iprint(f"\n[页面] 距上次请求 {time_since_last:.0f}秒 ≤ 5分钟，保持当前会话（不刷新）")
@@ -7377,7 +7403,6 @@ async def main():
             iprint("[验证] 强制导航成功")
             elapsed = time.time() - monitor_start
             print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"verify_nav\"}}", flush=True)
-            await asyncio.sleep(3)
         except Exception as e:
             iprint(f"[验证] 强制导航失败: {e}")
 
