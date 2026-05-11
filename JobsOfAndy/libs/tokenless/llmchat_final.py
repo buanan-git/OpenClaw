@@ -4874,42 +4874,66 @@ class DoubaoHandler(BaseHandler):
         # 缓存未命中时才滚动（历史+缓存均未命中）
         await self.copy_finder.scroll_to_bottom()
 
-        # ===== Step 3a（属性锚定搜索）：页面全局搜索复制相关元素，取底部 =====
-        # doubao.com 没有 <button> 标签，用属性选择器定位复制按钮
+        # ===== Step 3a（Tooltip 搜索）：hover 提示"复制"的触发元素 =====
+        # doubao.com 复制按钮无标准 HTML 属性（非 button 标签、无 role/aria-label/语义 class），
+        # 但 Semi Design tooltip 在 hover 时显示"复制"。tooltip 通过 aria-describedby 与触发元素关联，
+        # 或 tooltip 文本"复制"存在于 DOM 中（隐藏态），找到它 → 找触发元素。
         _t = time.time()
         try:
             js_elem = await self.page.evaluate_handle("""() => {
-                const all = document.querySelectorAll(
-                    '[aria-label*="copy" i], [aria-label*="复制" i], ' +
-                    '[class*="copy"], [class*="Copy"], ' +
-                    '[title*="copy" i], [title*="复制" i]'
-                );
-                let best = null, bestY = -1;
-                for (const el of all) {
-                    const r = el.getBoundingClientRect();
-                    if (r.width < 5 || r.height < 5) continue;
-                    const tag = el.tagName.toLowerCase();
-                    if (['script', 'style', 'noscript', 'meta', 'link'].includes(tag)) continue;
-                    const cy = r.top + r.height / 2;
-                    if (cy > bestY) { best = el; bestY = cy; }
+                // Strategy A: aria-describedby → tooltip 文本"复制"
+                const triggers = document.querySelectorAll('[aria-describedby]');
+                for (const el of triggers) {
+                    const descId = el.getAttribute('aria-describedby');
+                    if (!descId) continue;
+                    for (const id of descId.split(/\\s+/)) {
+                        const tip = document.getElementById(id);
+                        if (tip && /^复制$/.test((tip.textContent || '').trim())) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 5 && r.height > 5) return el;
+                        }
+                    }
                 }
-                return best;
+
+                // Strategy B: 搜索隐藏 tooltip 文本"复制" → aria-describedby 反向查找
+                const allEls = document.querySelectorAll('div, span, [role="tooltip"]');
+                let foundTip = null;
+                for (const el of allEls) {
+                    if (/^复制$/.test((el.textContent || '').trim()) && el.children.length === 0) {
+                        const r = el.getBoundingClientRect();
+                        if (foundTip === null || r.top > foundTip.rect.top) {
+                            foundTip = { el: el, rect: r };
+                        }
+                    }
+                }
+                if (foundTip) {
+                    const tipId = foundTip.el.id || (foundTip.el.parentElement ? foundTip.el.parentElement.id : '');
+                    if (tipId) {
+                        const trigger = document.querySelector('[aria-describedby*="' + CSS.escape(tipId) + '"]');
+                        if (trigger) {
+                            const r = trigger.getBoundingClientRect();
+                            if (r.width > 5 && r.height > 5) return trigger;
+                        }
+                    }
+                }
+
+                return null;
             }""")
             if js_elem:
                 btn = js_elem.as_element()
                 if btn:
                     box = await btn.bounding_box()
                     if box:
-                        eprint(f"  [属性搜索] ✅ 找到复制按钮: X={box['x']:.0f}, Y={box['y']:.0f}")
-                        eprint(f"  [性能] 属性搜索耗时: {(time.time()-_t)*1000:.0f}ms")
+                        eprint(f"  [Tooltip搜索] ✅ 找到复制按钮: X={box['x']:.0f}, Y={box['y']:.0f}")
+                        eprint(f"  [性能] Tooltip搜索耗时: {(time.time()-_t)*1000:.0f}ms")
                         self.copy_finder.history.update_cache(btn, box)
                         _db_gen_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
                         if _db_gen_sel and _db_gen_sel != 'button.':
                             self._db_last_selector = _db_gen_sel
                         return btn
         except Exception as e:
-            eprint(f"  [属性搜索] 失败: {e}")
-        eprint(f"  [性能] 属性搜索耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
+            eprint(f"  [Tooltip搜索] 失败: {e}")
+        eprint(f"  [性能] Tooltip搜索耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
 
         # ===== 第三步（JS直接定位）：在约束范围内取 Y 最大行 X 最小的 button（O(n)，无hover）=====
         _t = time.time()
@@ -7790,7 +7814,7 @@ async def main():
 
             # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
             # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-            _skip_precopy_by_platform = platform_name in ('Kimi',)
+            _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
             if content and not _skip_precopy_by_platform and not (hasattr(handler, '_pre_copied_content') and handler._pre_copied_content):
                 handler._pre_copied_content = content
                 print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
@@ -8204,7 +8228,7 @@ async def main():
         # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
         # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
         # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-        _skip_precopy_by_platform = platform_name in ('Kimi',)
+        _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
         if content and not _skip_precopy_by_platform:
             handler._response_page_content = content
             if not getattr(handler, '_pre_copied_content', None):
