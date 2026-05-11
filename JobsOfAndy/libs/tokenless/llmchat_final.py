@@ -7788,9 +7788,9 @@ async def main():
             elapsed = time.time() - total_start
             print(f"###MONITOR###{{\"stage\":\"response_complete\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{length}}}", flush=True)
 
-            # KM/DB 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
-            # 它们的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-            _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
+            # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
+            # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
+            _skip_precopy_by_platform = platform_name in ('Kimi',)
             if content and not _skip_precopy_by_platform and not (hasattr(handler, '_pre_copied_content') and handler._pre_copied_content):
                 handler._pre_copied_content = content
                 print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
@@ -8202,9 +8202,9 @@ async def main():
         print(f"###MONITOR###{{\"stage\":\"response_complete\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"length\":{length}}}", flush=True)
 
         # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
-        # KM/DB 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
-        # 它们的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-        _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
+        # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
+        # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
+        _skip_precopy_by_platform = platform_name in ('Kimi',)
         if content and not _skip_precopy_by_platform:
             handler._response_page_content = content
             if not getattr(handler, '_pre_copied_content', None):
