@@ -6059,7 +6059,7 @@ class QianwenHandler(BaseHandler):
         ]
 
         # 获取当前 prompt（用于排除用户消息容器）
-        prompt_preview = current_prompt[:50] if current_prompt else ''
+        prompt_preview = self._current_prompt[:50] if self._current_prompt else ''
 
         iprint("  [步骤1] 查找响应容器...")
         if prompt_preview:
