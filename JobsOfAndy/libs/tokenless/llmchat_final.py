@@ -4874,6 +4874,43 @@ class DoubaoHandler(BaseHandler):
         # 缓存未命中时才滚动（历史+缓存均未命中）
         await self.copy_finder.scroll_to_bottom()
 
+        # ===== Step 3a（属性锚定搜索）：页面全局搜索复制相关元素，取底部 =====
+        # doubao.com 没有 <button> 标签，用属性选择器定位复制按钮
+        _t = time.time()
+        try:
+            js_elem = await self.page.evaluate_handle("""() => {
+                const all = document.querySelectorAll(
+                    '[aria-label*="copy" i], [aria-label*="复制" i], ' +
+                    '[class*="copy"], [class*="Copy"], ' +
+                    '[title*="copy" i], [title*="复制" i]'
+                );
+                let best = null, bestY = -1;
+                for (const el of all) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 5 || r.height < 5) continue;
+                    const tag = el.tagName.toLowerCase();
+                    if (['script', 'style', 'noscript', 'meta', 'link'].includes(tag)) continue;
+                    const cy = r.top + r.height / 2;
+                    if (cy > bestY) { best = el; bestY = cy; }
+                }
+                return best;
+            }""")
+            if js_elem:
+                btn = js_elem.as_element()
+                if btn:
+                    box = await btn.bounding_box()
+                    if box:
+                        eprint(f"  [属性搜索] ✅ 找到复制按钮: X={box['x']:.0f}, Y={box['y']:.0f}")
+                        eprint(f"  [性能] 属性搜索耗时: {(time.time()-_t)*1000:.0f}ms")
+                        self.copy_finder.history.update_cache(btn, box)
+                        _db_gen_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
+                        if _db_gen_sel and _db_gen_sel != 'button.':
+                            self._db_last_selector = _db_gen_sel
+                        return btn
+        except Exception as e:
+            eprint(f"  [属性搜索] 失败: {e}")
+        eprint(f"  [性能] 属性搜索耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
+
         # ===== 第三步（JS直接定位）：在约束范围内取 Y 最大行 X 最小的 button（O(n)，无hover）=====
         _t = time.time()
         try:
@@ -4882,7 +4919,7 @@ class DoubaoHandler(BaseHandler):
                 const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
                 // 优先语义选择：含 copy 关键词的 button（O(1)，缩小候选集）
                 const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
-                const allButtons = [...document.querySelectorAll('button')];
+                const allButtons = [...document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i]')];
                 const candidates = allButtons.filter(btn => {{
                     const r = btn.getBoundingClientRect();
                     if (r.width < 5 || r.height < 5) return false;
@@ -4948,7 +4985,7 @@ class DoubaoHandler(BaseHandler):
                 const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
                 const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
 
-                const allButtons = document.querySelectorAll('button');
+                const allButtons = document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i]');
                 const candidates = [];
 
                 for (const btn of allButtons) {{
