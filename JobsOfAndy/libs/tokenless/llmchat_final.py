@@ -785,23 +785,20 @@ async def get_page_content(page):
             except Exception:
                 pass
 
-        # DB: answerItem 容器包含 prompt+response 整个对话，需取 markdown 子容器
+        # DB: 虚拟列表 scroller 包含完整对话（prompt+response）
+        # doubao.com 使用虚拟列表渲染聊天记录，class 为 v_list_scroller-BxcoIX。
+        # 之前的 [class*="answerItem"] 选择器因 Tailwind 混淆类名失效，
+        # 改用 scroller_content 提取完整对话文本。
         if _is_db:
             try:
                 db_text = await page.evaluate("""() => {
-                    const items = document.querySelectorAll('[class*="answerItem"]');
-                    if (items.length > 0) {
-                        const last = items[items.length - 1];
-                        // 优先找 markdown 渲染容器（AI 响应内容）
-                        const md = last.querySelector('.markdown-body, .ds-markdown, [class*="markdown"]');
-                        if (md) {
-                            const text = md.innerText || md.textContent || '';
-                            if (text.trim().length > 20) return text.trim();
-                        }
-                        // 兜底：返回最后一个 answerItem 的整体文本
-                        const text = last.innerText || last.textContent || '';
-                        if (text.trim().length > 20) return text.trim();
-                    }
+                    const scroller = document.querySelector('[class*="v_list_scroller"]');
+                    if (!scroller) return null;
+                    const content = scroller.querySelector('.scroller_content');
+                    if (!content) return null;
+                    // 从 scroller_content 获取完整对话文本
+                    const text = content.innerText || content.textContent || '';
+                    if (text.trim().length > 20) return text.trim();
                     return null;
                 }""")
                 if db_text:
@@ -4807,7 +4804,7 @@ class DoubaoHandler(BaseHandler):
             except Exception:
                 pass
         db_x_min = input_box['x'] - 200      if input_box else None
-        db_x_max = input_box['x'] + 300     if input_box else None
+        db_x_max = (input_box['x'] + 300) * 3  if input_box else None  # 豆包复制按钮在右侧(action-btn x≈1174)，需更宽约束
         db_y_min = (min_y + 50)             if min_y is not None else 0
         db_y_max = input_box['y'] - 5       if input_box else None
         if input_box:
@@ -5009,7 +5006,10 @@ class DoubaoHandler(BaseHandler):
                 const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
                 const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
 
-                const allButtons = document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i]');
+                // DB 复制按钮是 div.action-btn-NhM0gh（SVG 图标，无 text/aria-label），
+                // 通过 aria-describedby 关联 tooltip"复制"。常规 button/role 选择器匹配不到，
+                // 需额外搜索 [class*="action-btn"] 元素。
+                const allButtons = document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i], [class*="action-btn"]');
                 const candidates = [];
 
                 for (const btn of allButtons) {{
