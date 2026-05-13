@@ -8908,76 +8908,62 @@ class GeminiHandler(BaseHandler):
         self._gm_last_selector = None  # Cycle 51: 上次成功的选择器缓存（类似 DB _db_last_selector）
 
     async def fill_input(self, input_element, text):
-        """Gemini 输入框填写 - 剪贴板粘贴优先 + execCommand/evaluate/BaseHandler 兜底
+        """Gemini 输入 — 最简真人路径：click .ql-editor → type（C127 重写）
 
-        C97: 剪贴板粘贴是唯一不依赖 React 事件绑定的写入方式。
-        C105: 增加剪贴板验证重试(3×500ms), 但 click timeout 1000 过紧 + 移除 execCommand 导致无兜底。
-        C106: click 恢复 2000, 保留验证重试, 恢复 execCommand 为兜底。
+        C127 根因（CDP 实测）: find_input_box 曾返回 <rich-textarea> 容器而非内部 .ql-editor，
+        Ctrl+V/execCommand/InputEvent 全部作用在容器上无效。
+        修复原则（用户两大铁律）:
+          ① CDP 读真实 DOM（Quill 编辑器 div.ql-editor[contenteditable=true][role=textbox]）
+          ② 模拟真人：click 真实编辑器 → keyboard.type 打字。不堆 execCommand/InputEvent/innerHTML fallback。
         """
         self._current_prompt = text
+        _gm_t0 = time.time()
+        def _gmp(tag):
+            eprint(f"[GM-PROBE] {tag}: +{(time.time()-_gm_t0)*1000:.0f}ms")
+        _gmp("fill_input_enter")
 
-        # 方式A: 剪贴板粘贴（不依赖 React 事件模拟，最可靠）
-        # C105: 增加验证重试应对 React 延迟更新 textContent (保留)
-        # C106: click timeout 恢复 2000 (C105 1000 过紧导致 click 超时)
+        # 重解析到 Quill 输入实体（不信任外部可能传入的 rich-textarea 容器）
+        ql = self.page.locator('rich-textarea div.ql-editor[contenteditable="true"]').first
         try:
+            await ql.wait_for(state="visible", timeout=3000)
+            _gmp("ql_editor_resolved")
+        except Exception:
+            _gmp("ql_editor_miss_fallback_input_element")
+            ql = input_element
+
+        # 真人路径：聚焦 → 剪贴板粘贴（CDP 实测+运行验证：中文 keyboard.type 丢字严重，
+        # 真人输入中文本就是粘贴或输入法组字，粘贴是最简根本方法）
+        try:
+            await ql.click(timeout=3000)
+            _gmp("click_done")
             ClipboardLock.copy_with_lock(text)
-            await input_element.click(timeout=2000)
-            await asyncio.sleep(0.2)
+            _gmp("clip_copied")
+            # Ctrl+A 选中 Quill 内（空态下选中 placeholder，有内容时选中全部），Ctrl+V 替换
             await self.page.keyboard.press("Control+a")
-            await asyncio.sleep(0.1)
             await self.page.keyboard.press("Control+v")
-            for retry in range(3):
-                await asyncio.sleep(0.5)
-                v = await self.page.evaluate("el => el.textContent || el.value || ''", input_element)
+            _gmp("paste_done")
+            await asyncio.sleep(0.2)
+            try:
+                v = await asyncio.wait_for(
+                    ql.evaluate("el => el.textContent || ''"), timeout=1.5
+                )
+                _gmp(f"verify_len={len(v.strip()) if v else 0}")
                 if v and len(v.strip()) >= len(text) * 0.5:
-                    iprint(f"  [Gemini] 剪贴板粘贴成功 ({len(v.strip())} chars)")
+                    iprint(f"  [Gemini] 粘贴输入成功 ({len(v.strip())}/{len(text)} chars)")
                     return True
-        except Exception as e:
-            iprint(f"  [Gemini] 剪贴板粘贴失败 ({type(e).__name__})")
-
-        # 方式B: execCommand('insertText') — 浏览器原生，React 识别可靠 (C106: 恢复为兜底, 保持可回退)
-        try:
-            tag_name = await input_element.evaluate("el => el.tagName.toLowerCase()")
-            if tag_name in ('textarea', 'input'):
-                await input_element.fill(text, timeout=5000)
+                # 粘贴偏短兜底：keyboard.type（慢但对纯英文/短文本可靠）
+                _gmp("paste_insufficient_try_type")
+                iprint(f"  [Gemini] 粘贴偏短（{len(v) if v else 0}/{len(text)}），兜底 keyboard.type")
+                await self.page.keyboard.type(text, delay=10)
+                _gmp("type_fallback_done")
                 return True
-            else:
-                ok = await input_element.evaluate("""(el, t) => {
-                    const target = el.matches('[contenteditable]')
-                        ? el : el.querySelector('[contenteditable]');
-                    if (!target) return false;
-                    target.focus();
-                    document.execCommand('selectAll', false, null);
-                    document.execCommand('insertText', false, t);
-                    return (target.textContent || '').length > Math.max(t.length * 0.3, 10);
-                }""", text)
-                if ok:
-                    iprint(f"  [Gemini] execCommand 插入验证通过")
-                    return True
-        except Exception as e:
-            iprint(f"  [Gemini] execCommand 失败 ({type(e).__name__})")
-
-        # 方式C: evaluate 设 innerHTML + 派发 InputEvent
-        try:
-            ok = await input_element.evaluate("""(el, text) => {
-                const target = el.querySelector('[contenteditable]') || el;
-                target.focus();
-                target.innerHTML = '';
-                target.appendChild(document.createTextNode(text));
-                target.dispatchEvent(new InputEvent('input', {
-                    bubbles: true, cancelable: true, inputType: 'insertText', data: text
-                }));
-                target.dispatchEvent(new Event('change', {bubbles: true}));
-                return (target.textContent || '').length > 5;
-            }""", text)
-            if ok:
-                iprint(f"  [Gemini] evaluate 设值成功 ({len(text)} chars)")
+            except Exception:
+                _gmp("verify_skipped")
                 return True
         except Exception as e:
-            iprint(f"  [Gemini] evaluate 设值失败 ({type(e).__name__})")
-
-        # 方式D: 回退 BaseHandler 标准 fill()
-        await super().fill_input(input_element, text)
+            iprint(f"  [Gemini] 粘贴路径失败: {type(e).__name__}: {e}")
+            _gmp(f"failed_{type(e).__name__}")
+            return False
 
     async def submit_prompt(self, input_element):
         """Gemini 提交 - 按钮点击优先 + InputEvent/kbd 兜底
@@ -8986,26 +8972,31 @@ class GeminiHandler(BaseHandler):
         改为直接点击发送按钮（aria-label="Send" 或输入区域最右按钮）。
         """
         iprint(f"  [Gemini] 开始提交 prompt...")
+        _sm_t0 = time.time()
+        def _smp(tag):
+            eprint(f"[GM-PROBE] submit.{tag}: +{(time.time()-_sm_t0)*1000:.0f}ms")
+        _smp("enter")
 
-        # 方式1: 点击发送按钮（最可靠，不依赖事件模拟）
+        # C127: CDP 实测只有 1 个发送按钮 button.send-button[aria-label="Send message"]
+        # 优先按实测 selector，短超时快速判定
         send_button_selectors = [
-            'button[aria-label*="Send"]',
-            'button[aria-label*="发送"]',
-            'button[aria-label*="Submit"]',
-            'button[type="submit"]',
-            '[class*="send-button"]',
-            '[class*="submit-button"]',
-            'button:has(svg)',
+            'button.send-button[aria-label="Send message"]:not([disabled])',
+            'button.send-button:not([disabled])',
+            'button[aria-label="Send message"]:not([disabled])',
         ]
-        for selector in send_button_selectors:
+        for idx, selector in enumerate(send_button_selectors):
             try:
-                btn = self.page.locator(selector).last
-                if await btn.is_visible(timeout=500):
-                    await btn.click()
+                btn = self.page.locator(selector).first
+                vis = await btn.is_visible(timeout=300)
+                _smp(f"sel{idx}_vis={vis}")
+                if vis:
+                    await btn.click(timeout=2000)
+                    _smp(f"sel{idx}_clicked")
                     iprint(f"  [Gemini] 已点击发送按钮: {selector}")
-                    await asyncio.sleep(0.3)
+                    _smp("done")
                     return True
             except Exception:
+                _smp(f"sel{idx}_ex")
                 continue
 
         # 方式2: InputEvent insertLineBreak + KeyboardEvent Enter（兜底）
@@ -9227,24 +9218,16 @@ class GeminiHandler(BaseHandler):
         # except:
         #     pass
 
-        # Gemini 2026 UI 选择器（按优先级排序）
+        # Gemini 2026 UI 选择器（C127: CDP 实测 — 页面零 textarea，真实输入是 rich-textarea > .ql-editor）
             selectors = [
-                # Gemini 专用组件
-                'rich-textarea',
-                'rich-textarea textarea',
+                # 真实输入（Quill 编辑器实体，CDP 确认 role=textbox）
+                'rich-textarea div.ql-editor[contenteditable="true"]',
+                'div.ql-editor[contenteditable="true"][role="textbox"]',
+                '[aria-label="Enter a prompt for Gemini"]',
+                '.ql-editor[contenteditable="true"]',
+                # 兜底（仅在上面全部失败时启用，旧 UI 兼容）
+                'div[contenteditable="true"][role="textbox"]',
                 'rich-textarea [contenteditable="true"]',
-                # 新版UI
-                'div[contenteditable="true"][class*="editor"]',
-                '[class*="input-container"] textarea',
-                '[class*="composer"] textarea',
-                '[class*="chat-input"] textarea',
-                # 通用选择器
-                'textarea[aria-label*="Enter a prompt"]',
-                'textarea[placeholder*="Enter"]',
-                'textarea[placeholder*="prompt"]',
-                'div[contenteditable="true"]',
-                '.ql-editor',
-                'textarea',
             ]
 
             for selector in selectors:
