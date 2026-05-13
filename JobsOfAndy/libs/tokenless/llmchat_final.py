@@ -4148,7 +4148,6 @@ class DoubaoHandler(BaseHandler):
     def __init__(self, page):
         super().__init__(page, "豆包")
         self.copy_finder = CopyButtonFinder(page, "豆包")
-        self._db_last_selector = None  # Cycle 20: 上次成功的选择器缓存
 
     async def check_login_status(self):
         """豆包专用登录状态检查
@@ -4778,307 +4777,39 @@ class DoubaoHandler(BaseHandler):
                 return None
 
     async def find_doubao_copy_buttons(self, input_element=None, min_y: float = None):
-        """豆包专用复制按钮查找方法 - 只查找输入框左上方
+        """豆包复制按钮定位 — C123 极简重写
 
-        Args:
-            input_element: 输入框元素
-            min_y: 用户消息回显的Y坐标，复制按钮必须在此之下（防止匹配历史响应）
+        死证据（test/probe_db_copy_v4.py CDP 真鼠标 hover 7 按钮，逐个读 tooltip）：
+          .message-action-bar-raqbg0
+            └─ .message-action-button-main
+                 └─ button[data-dbx-name="button"][data-trigger-type="hover"] × 7
+                      └─ [0] 复制 / [1] 语音朗读 / [2] 喜欢 / [3] 不喜欢
+                          [4] 分享 / [5] 重新生成 / [6] 更多
+
+        取最后一条消息工具栏的第一个按钮（x 最小）即为复制。
+        input_element / min_y 参数保留兼容调用方，但新路径不依赖它们。
         """
-        eprint(f"\n[豆包专用] 开始查找复制按钮...")
-        if min_y:
-            eprint(f"  [限制] 只查找 Y > {min_y:.0f} 的按钮（防止匹配历史响应）")
-        _find_start = time.time()
-
-        # ===== Step 0: 预复制内容快速路径（O(1)，跳过所有 DOM 查找）=====
-        pre_content = getattr(self, '_pre_copied_content', None)
-        if pre_content:
-            eprint(f"  [预复制] ✅ 快速路径: {len(pre_content)} 字符")
-            eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（预复制命中）")
-            return self.page.locator('body').first
-
-        # 获取输入框位置，定义统一约束
-        input_box = None
-        if input_element:
+        _t0 = time.time()
+        try:
+            toolbar = self.page.locator('.message-action-button-main').last
+            await toolbar.wait_for(state="visible", timeout=3000)
+            btn = toolbar.locator(
+                'button[data-dbx-name="button"][data-trigger-type="hover"]'
+            ).first
+            await btn.wait_for(state="visible", timeout=2000)
+            box = await btn.bounding_box()
+            if not box:
+                eprint(f"  [DB copy] 按钮不可见")
+                return None
+            eprint(f"  [DB copy] 命中 x={box['x']:.0f} y={box['y']:.0f} ({(time.time()-_t0)*1000:.0f}ms)")
             try:
-                input_box = await input_element.bounding_box()
+                self.copy_finder.history.update_cache(btn, box)
             except Exception:
                 pass
-        db_x_min = input_box['x'] - 200      if input_box else None
-        db_x_max = (input_box['x'] + 300) * 3  if input_box else None  # 豆包复制按钮在右侧(action-btn x≈1174)，需更宽约束
-        db_y_min = (min_y + 50)             if min_y is not None else 0
-        db_y_max = input_box['y'] - 5       if input_box else None
-        if input_box:
-            eprint(f"  [约束] X=[{db_x_min:.0f},{db_x_max:.0f}], Y=[{db_y_min:.0f},{db_y_max:.0f}]")
-
-        # ===== 第一步（最优先）：历史坐标 elementFromPoint（O(1)）=====
-        _t = time.time()
-        try:
-            best_coord = self.copy_finder.history.get_best_coord()
-            if best_coord:
-                target_x, target_y = best_coord
-                eprint(f"  [历史] 尝试历史坐标 ({target_x:.0f}, {target_y:.0f})...")
-                coord_ok = (input_box and
-                            db_x_min <= target_x <= db_x_max and
-                            db_y_min <= target_y <= db_y_max)
-                if not coord_ok:
-                    eprint(f"  [历史] 超出约束范围，跳过")
-                else:
-                    elem = await self.page.evaluate_handle(
-                        f'() => document.elementFromPoint({target_x}, {target_y})')
-                    if elem:
-                        btn = elem.as_element()
-                        box = await btn.bounding_box() if btn else None
-                        if box:
-                            # P1修复：验证元素含copy关键词，防止误命中无关元素
-                            try:
-                                combined = await self.page.evaluate("""(btn) => {
-                                    return [btn.textContent||'',btn.getAttribute('aria-label')||'',btn.getAttribute('title')||'',btn.getAttribute('class')||''].join(' ').toLowerCase();
-                                }""", btn)
-                                if not any(k in combined for k in ['copy', '复制', '拷贝', 'content_copy']):
-                                    eprint(f"  [历史] ⚠️ 不含copy关键词，清除历史坐标")
-                                    self.copy_finder.history.history.clear()
-                                else:
-                                    eprint(f"  [历史] ✅ 命中 ({box['x']:.0f},{box['y']:.0f})")
-                                    eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（历史命中）")
-                                    self.copy_finder.history.update_cache(btn, box)
-                                    return btn
-                            except Exception:
-                                eprint(f"  [历史] ✅ 命中 ({box['x']:.0f},{box['y']:.0f})")
-                                eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（历史命中）")
-                                self.copy_finder.history.update_cache(btn, box)
-                                return btn
+            return btn
         except Exception as e:
-            eprint(f"  [历史] 历史坐标查找失败: {e}")
-        eprint(f"  [性能] 历史坐标耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
-
-        # Cycle 85: 缓存选择器先检查→命中则跳过滚动
-        # ===== Cycle 20: 缓存选择器快速路径（O(1) DOM 扫描，跳过全量扫描）=====
-        if self._db_last_selector:
-            try:
-                _cached_btn = self.page.locator(self._db_last_selector).first
-                if await _cached_btn.is_visible(timeout=100):
-                    _box = await _cached_btn.bounding_box()
-                    if _box and 10 <= _box['width'] <= 80 and 10 <= _box['height'] <= 80:
-                        _cx = _box['x'] + _box['width'] / 2
-                        _cy = _box['y'] + _box['height'] / 2
-                        if input_box and (input_box['x'] - 100 <= _cx <= input_box['x'] + 300 and
-                                          _cy <= input_box['y'] + 50):
-                            eprint(f"  [缓存选择器] ✅ {self._db_last_selector} 命中 ({_box['x']:.0f},{_box['y']:.0f})")
-                            return _cached_btn
-            except Exception:
-                self._db_last_selector = None
-
-        # 缓存未命中时才滚动（历史+缓存均未命中）
-        await self.copy_finder.scroll_to_bottom()
-
-        # ===== Step 3a（Tooltip 搜索）：hover 提示"复制"的触发元素 =====
-        # doubao.com 复制按钮无标准 HTML 属性（非 button 标签、无 role/aria-label/语义 class），
-        # 但 Semi Design tooltip 在 hover 时显示"复制"。tooltip 通过 aria-describedby 与触发元素关联，
-        # 或 tooltip 文本"复制"存在于 DOM 中（隐藏态），找到它 → 找触发元素。
-        _t = time.time()
-        try:
-            js_elem = await self.page.evaluate_handle("""() => {
-                // Strategy A: aria-describedby → tooltip 文本"复制"
-                const triggers = document.querySelectorAll('[aria-describedby]');
-                for (const el of triggers) {
-                    const descId = el.getAttribute('aria-describedby');
-                    if (!descId) continue;
-                    for (const id of descId.split(/\\s+/)) {
-                        const tip = document.getElementById(id);
-                        if (tip && /^复制$/.test((tip.textContent || '').trim())) {
-                            const r = el.getBoundingClientRect();
-                            if (r.width > 5 && r.height > 5) return el;
-                        }
-                    }
-                }
-
-                // Strategy B: 搜索隐藏 tooltip 文本"复制" → aria-describedby 反向查找
-                const allEls = document.querySelectorAll('div, span, [role="tooltip"]');
-                let foundTip = null;
-                for (const el of allEls) {
-                    if (/^复制$/.test((el.textContent || '').trim()) && el.children.length === 0) {
-                        const r = el.getBoundingClientRect();
-                        if (foundTip === null || r.top > foundTip.rect.top) {
-                            foundTip = { el: el, rect: r };
-                        }
-                    }
-                }
-                if (foundTip) {
-                    const tipId = foundTip.el.id || (foundTip.el.parentElement ? foundTip.el.parentElement.id : '');
-                    if (tipId) {
-                        const trigger = document.querySelector('[aria-describedby*="' + CSS.escape(tipId) + '"]');
-                        if (trigger) {
-                            const r = trigger.getBoundingClientRect();
-                            if (r.width > 5 && r.height > 5) return trigger;
-                        }
-                    }
-                }
-
-                return null;
-            }""")
-            if js_elem:
-                btn = js_elem.as_element()
-                if btn:
-                    box = await btn.bounding_box()
-                    if box:
-                        eprint(f"  [Tooltip搜索] ✅ 找到复制按钮: X={box['x']:.0f}, Y={box['y']:.0f}")
-                        eprint(f"  [性能] Tooltip搜索耗时: {(time.time()-_t)*1000:.0f}ms")
-                        self.copy_finder.history.update_cache(btn, box)
-                        _db_gen_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
-                        if _db_gen_sel and _db_gen_sel != 'button.':
-                            self._db_last_selector = _db_gen_sel
-                        return btn
-        except Exception as e:
-            eprint(f"  [Tooltip搜索] 失败: {e}")
-        eprint(f"  [性能] Tooltip搜索耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
-
-        # ===== 第三步（JS直接定位）：在约束范围内取 Y 最大行 X 最小的 button（O(n)，无hover）=====
-        _t = time.time()
-        try:
-            js_elem = await self.page.evaluate_handle(f"""() => {{
-                const xMin = {db_x_min}, xMax = {db_x_max};
-                const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
-                // 优先语义选择：含 copy 关键词的 button（O(1)，缩小候选集）
-                const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
-                const allButtons = [...document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i]')];
-                const candidates = allButtons.filter(btn => {{
-                    const r = btn.getBoundingClientRect();
-                    if (r.width < 5 || r.height < 5) return false;
-                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                    if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) return false;
-                    const combined = [
-                        btn.textContent || '',
-                        btn.getAttribute('aria-label') || '',
-                        btn.getAttribute('title') || '',
-                        btn.getAttribute('class') || ''
-                    ].join(' ').toLowerCase();
-                    return copyKeywords.some(k => combined.includes(k));
-                }});
-                // 无语义命中时返回 null，让下游步骤（JS语义 / hover验证）处理
-                const pool = candidates;
-                if (!pool.length) return null;
-                pool.sort((a, b) => {{
-                    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
-                    const ya = ra.top + ra.height / 2, yb = rb.top + rb.height / 2;
-                    if (Math.abs(ya - yb) > 5) return yb - ya;  // Y 降序
-                    return (ra.left + ra.width / 2) - (rb.left + rb.width / 2);  // 同行 X 升序
-                }});
-                const maxY = pool[0].getBoundingClientRect().top + pool[0].getBoundingClientRect().height / 2;
-                const sameRow = pool.filter(b => {{
-                    const r = b.getBoundingClientRect();
-                    return Math.abs(r.top + r.height / 2 - maxY) <= 5;
-                }});
-                return sameRow[0];  // Y 最大行中 X 最小的按钮（=复制按钮）
-            }}""")
-            if js_elem:
-                js_btn = js_elem.as_element()
-                if js_btn:
-                    js_box = await js_btn.bounding_box()
-                    if js_box:
-                        eprint(f"  [JS直接] ✅ 命中: X={js_box['x']:.0f}, Y={js_box['y']:.0f}")
-                        eprint(f"  [性能] 豆包JS直接定位耗时: {(time.time()-_t)*1000:.0f}ms")
-                        self.copy_finder.history.update_cache(js_btn, js_box)
-                        # Cycle 20: 从JS元素生成选择器缓存
-                        _db_gen_sel = await js_btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
-                        if _db_gen_sel and _db_gen_sel != 'button.':
-                            self._db_last_selector = _db_gen_sel
-                        return js_btn
-        except Exception as e:
-            eprint(f"  [JS直接] 失败: {e}")
-        eprint(f"  [性能] 豆包JS直接定位耗时: {(time.time()-_t)*1000:.0f}ms（未命中，走完整扫描）")
-
-        # ===== 第三步补充已移除（与 JS 直接定位冗余，C73 精简）=====
-
-        # C73: 累计超时守卫 — 前 4 步已耗 >25s 则放弃全量扫描
-        _elapsed = (time.time() - _find_start) * 1000
-        if _elapsed > 25000:
-            eprint(f"  [超时守卫] 前序查找已耗 {_elapsed:.0f}ms > 25s，放弃全量扫描")
+            eprint(f"  [DB copy] 定位失败: {e}")
             return None
-
-        # ===== 第五步（JS全量扫描）：单次 page.evaluate() 完成所有候选扫描、语义过滤、排序 =====
-        # C79: 替代原 Playwright 逐元素 CDP 调用（N×bounding_box + N×is_visible + N×text_content +
-        #   N×get_attribute×4 + N×evaluate + N×hover+sleep → 10-20s）
-        #   改为单次 page.evaluate() 在浏览器内完成全部扫描，仅返回最终元素（~80ms）
-        _t = time.time()
-        try:
-            js_elem = await self.page.evaluate_handle(f"""() => {{
-                const xMin = {db_x_min}, xMax = {db_x_max};
-                const yMin = {db_y_min}, yMax = {db_y_max if db_y_max is not None else 99999};
-                const copyKeywords = ['copy', '复制', '拷贝', 'content_copy'];
-
-                // DB 复制按钮是 div.action-btn-NhM0gh（SVG 图标，无 text/aria-label），
-                // 通过 aria-describedby 关联 tooltip"复制"。常规 button/role 选择器匹配不到，
-                // 需额外搜索 [class*="action-btn"] 元素。
-                const allButtons = document.querySelectorAll('button, [role="button"], [aria-label*="copy" i], [aria-label*="复制" i], [class*="action-btn"]');
-                const candidates = [];
-
-                for (const btn of allButtons) {{
-                    const r = btn.getBoundingClientRect();
-                    if (r.width < 5 || r.height < 5) continue;
-
-                    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                    if (cx < xMin || cx > xMax || cy < yMin || cy > yMax) continue;
-
-                    // 基础可见性检查
-                    if (btn.offsetParent === null) continue;
-                    const style = window.getComputedStyle(btn);
-                    if (style.visibility === 'hidden') continue;
-                    if (parseFloat(style.opacity) === 0) continue;
-
-                    // 收集静态属性
-                    const text = (btn.textContent || '').trim();
-                    const ariaLabel = btn.getAttribute('aria-label') || '';
-                    const title = btn.getAttribute('title') || '';
-                    const cls = btn.getAttribute('class') || '';
-                    let combined = (text + ' ' + ariaLabel + ' ' + title + ' ' + cls).toLowerCase();
-
-                    // 通过 aria-describedby 读取 tooltip（O(1)，无需 hover）
-                    let tooltipText = '';
-                    const descId = btn.getAttribute('aria-describedby');
-                    if (descId) {{
-                        const tipEl = document.getElementById(descId);
-                        if (tipEl) tooltipText = tipEl.textContent || tipEl.innerText || '';
-                    }}
-                    combined += ' ' + tooltipText.toLowerCase();
-
-                    const isCopy = copyKeywords.some(k => combined.includes(k));
-
-                    candidates.push({{ cx, cy, rx: r.left, isCopy, btn }});
-                }}
-
-                if (!candidates.length) return null;
-
-                // 优先 isCopy，按 Y 降序 X 升序
-                const pool = candidates.filter(c => c.isCopy);
-                if (!pool.length) return null;
-
-                pool.sort((a, b) => {{
-                    if (Math.abs(a.cy - b.cy) > 5) return b.cy - a.cy;
-                    return a.cx - b.cx;
-                }});
-
-                // 取 Y 最大行中 X 最小的按钮（=最新响应中的复制按钮）
-                const maxY = pool[0].cy;
-                const sameRow = pool.filter(c => Math.abs(c.cy - maxY) <= 5);
-                return sameRow[0].btn;
-            }}""")
-            if js_elem:
-                btn = js_elem.as_element()
-                if btn:
-                    box = await btn.bounding_box()
-                    if box:
-                        eprint(f"  [JS全量] ✅ 命中: X={box['x']:.0f}, Y={box['y']:.0f}")
-                        eprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms（JS全量命中）")
-                        self.copy_finder.history.update_cache(btn, box)
-                        # 缓存选择器
-                        _db_sel = await btn.evaluate('el => el.id ? "#" + CSS.escape(el.id) : "button." + [...el.classList].filter(c => !c.startsWith("_")).slice(0,2).map(c => CSS.escape(c)).join(".")')
-                        if _db_sel and _db_sel != 'button.':
-                            self._db_last_selector = _db_sel
-                        return btn
-        except Exception as e:
-            eprint(f"  [JS全量] 失败: {e}")
-        eprint(f"  [性能] JS全量扫描耗时: {(time.time()-_t)*1000:.0f}ms（未命中）")
-        return None
 
 
 # ==================== Kimi Handler ====================
@@ -7814,7 +7545,10 @@ async def main():
 
             # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
             # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-            _skip_precopy_by_platform = platform_name in ('Kimi',)
+            # C123: DB 加入 skip 列表 — 新 find_doubao_copy_buttons (21 行) 基于死证据稳定定位，
+            #   要求"模拟用户实际操作：点击复制按钮"；预复制短路会让新代码永远不被点击
+            # C124: DoubaoHandler.platform_name == "豆包"（中文），不是 "Doubao"
+            _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
             if content and not _skip_precopy_by_platform and not (hasattr(handler, '_pre_copied_content') and handler._pre_copied_content):
                 handler._pre_copied_content = content
                 print(f"  [预复制] 已保存页面内容 ({len(content)} 字符) 作为复制回退", flush=True)
@@ -8228,7 +7962,9 @@ async def main():
         # 保存页面内容作为预复制内容，防止复制按钮定位失败时内容丢失
         # KM 不设预复制内容，让 find_copy_buttons 正常定位真正的复制按钮
         # 它的 get_page_content() 因 shadow DOM 问题可能返回错误内容
-        _skip_precopy_by_platform = platform_name in ('Kimi',)
+        # C123: DB 加入 skip 列表 — 同步 line 7549 的判定
+        # C124: DoubaoHandler.platform_name == "豆包"（中文），不是 "Doubao"
+        _skip_precopy_by_platform = platform_name in ('Kimi', '豆包')
         if content and not _skip_precopy_by_platform:
             handler._response_page_content = content
             if not getattr(handler, '_pre_copied_content', None):
