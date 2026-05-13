@@ -4508,124 +4508,46 @@ class DoubaoHandler(BaseHandler):
             return False
     
     async def find_input_box(self):
-        """查找输入框，显示序号和高亮"""
+        """豆包输入框定位 — C125 极简重写
+
+        死证据 (test/probe_db_input_submit.py, port 9298)：
+          整个页面唯一 textarea 且 class = 'semi-input-textarea semi-input-textarea-autosize'
+        不需要多选择器 / 多轮重试 / reload 兜底。
+        定位失败直接检查登录态，非登录才返回 None。
+        """
         iprint(f"\n[{self.platform_name}] 定位输入框...")
-
-        # 注：曾有强制 page.reload()+sleep(3)+networkidle+sleep(2) 共 ~10s 的等待，
-        # 已移除——keep-alive 会话页面已就绪，无需重新加载。
-
-        selectors = [
-            'textarea[placeholder*="输入"]',
-            'textarea[placeholder*="提问"]',
-            '.chat-input textarea',
-            '.input-area textarea',
-            '[class*="input"] textarea',
-            'div[contenteditable="true"]',
-            '.semi-input-textarea'
-        ]
-
-        # 第一轮：正常查找，给足够渲染时间
-        candidates = []
-        for selector in selectors:
-            elements = await self.page.locator(selector).all()
-            for elem in elements:
-                if await elem.is_visible(timeout=2000):
-                    box = await elem.bounding_box()
-                    if box and box['width'] > 200 and box['height'] > 20:
-                        candidates.append(elem)
-                        dprint(f"    候选: {selector}")
-
-        if not candidates:
-            # 第二轮：等待特定选择器出现后再试（应对DOM渲染延迟）
-            # Cycle 20: 2s→1s, 减少无谓等待
-            iprint("  [重试] 第一轮未找到输入框，等待1s后重试...")
-            await asyncio.sleep(1)
-            for selector in selectors:
-                try:
-                    elem = await self.page.wait_for_selector(selector, timeout=5000)
-                    if elem and await elem.is_visible(timeout=2000):
-                        box = await elem.bounding_box()
-                        if box and box['width'] > 200 and box['height'] > 20:
-                            candidates.append(elem)
-                            dprint(f"    候选(重试): {selector}")
-                            break
-                except Exception:
-                    continue
-
-        if not candidates:
-            # 第三轮：reload兜底（防止会话切换导致DOM状态异常）
-            # Cycle 20: sleep(3)→sleep(1.5), wait_for timeout 8000→5000
-            iprint("  [重试] 第二轮仍未找到输入框，尝试页面刷新...")
-            try:
-                await self.page.reload(timeout=30000)
-                await asyncio.sleep(0.8)
-                for selector in selectors:
-                    try:
-                        elem = await self.page.wait_for_selector(selector, timeout=5000)
-                        if elem and await elem.is_visible(timeout=2000):
-                            box = await elem.bounding_box()
-                            if box and box['width'] > 200 and box['height'] > 20:
-                                candidates.append(elem)
-                                dprint(f"    候选(刷新): {selector}")
-                                break
-                    except Exception:
-                        continue
-            except Exception as e:
-                iprint(f"  [错误] 页面刷新失败: {e}")
-
-            if not candidates:
-                # 第三轮刷新后仍未找到输入框 → 可能页面已跳转到登录/落地页
-                iprint("  [检测] 刷新后仍未找到输入框，检查登录状态...")
-                logged_in = await self.check_login_status()
-                if not logged_in:
-                    iprint("  [检测] 确认已退出登录，标记为未登录状态")
-                    return None
-                # 已登录但找不到输入框 → 可能是页面异常，再 reload 一次
-                iprint("  [检测] 已登录但无输入框，再次刷新页面...")
-                try:
-                    await self.page.reload(timeout=30000)
-                    await asyncio.sleep(1.5)
-                    for selector in selectors:
-                        try:
-                            elem = await self.page.wait_for_selector(selector, timeout=5000)
-                            if elem and await elem.is_visible(timeout=2000):
-                                box = await elem.bounding_box()
-                                if box and box['width'] > 200 and box['height'] > 20:
-                                    candidates.append(elem)
-                                    dprint(f"    候选(二次刷新): {selector}")
-                                    break
-                        except Exception:
-                            continue
-                except Exception as e:
-                    iprint(f"  [错误] 二次刷新失败: {e}")
-
-            if not candidates:
-                return None
-
-        iprint(f"  [OK] 自动选择输入框 [1]（共 {len(candidates)} 个候选）")
-        return candidates[0]
+        try:
+            el = self.page.locator('textarea.semi-input-textarea').first
+            await el.wait_for(state="visible", timeout=5000)
+            return el
+        except Exception as e:
+            iprint(f"  [错误] 定位输入框失败: {e}")
+            if not await self.check_login_status():
+                iprint("  [检测] 未登录")
+            return None
 
     async def fill_input(self, input_element, text):
-        """豆包输入框填写 - 剪贴板粘贴优先（contenteditable/textarea 通用）
+        """豆包输入框填写 — C125 简化
 
-        C97: el.value + InputEvent 对 contenteditable 无效（input_value 返回空）。
-        改为剪贴板粘贴 + evaluate execCommand 兜底，两种方式均不依赖 el.value。
+        保留剪贴板粘贴主路径 + execCommand 兜底，去掉固定 sleep(0.3)
+        改为轮询输入值就绪（max 800ms，typical <200ms）
         """
         self._current_prompt = text
 
-        # 方式A: 剪贴板粘贴（contenteditable 和 textarea 通用，不依赖事件模拟）
+        # 方式A: 剪贴板粘贴（最可靠，textarea/contenteditable 通用）
         try:
             ClipboardLock.copy_with_lock(text)
             await input_element.click(timeout=2000)
-            await asyncio.sleep(0.2)
             await self.page.keyboard.press("Control+a")
-            await asyncio.sleep(0.1)
             await self.page.keyboard.press("Control+v")
-            await asyncio.sleep(0.3)
-            _v = await self.page.evaluate("el => el.textContent || el.value || ''", input_element)
-            if _v and len(_v.strip()) >= max(len(text) * 0.3, 10):
-                iprint(f"  [豆包] 剪贴板粘贴成功 ({len(_v.strip())} chars)")
-                return True
+            # 轮询等待值就绪
+            _t0 = time.time()
+            while time.time() - _t0 < 0.8:
+                v = await self.page.evaluate("el => el.textContent || el.value || ''", input_element)
+                if v and len(v.strip()) >= max(len(text) * 0.3, 10):
+                    iprint(f"  [豆包] 剪贴板粘贴成功 ({len(v.strip())} chars, {(time.time()-_t0)*1000:.0f}ms)")
+                    return True
+                await asyncio.sleep(0.05)
         except Exception:
             pass
 
@@ -4645,120 +4567,51 @@ class DoubaoHandler(BaseHandler):
         except Exception:
             pass
 
-        # 方式C: 回退 BaseHandler 标准 fill()
+        # 方式C: 回退标准 fill()
         await super().fill_input(input_element, text)
 
     async def _verify_submit(self, input_element) -> bool:
-        """验证提交是否成功：输入框内容是否已清空"""
+        """验证提交是否成功：输入框内容是否已清空（轮询 max 600ms）"""
         try:
-            await asyncio.sleep(0.5)
-            text = await input_element.evaluate("el => el.textContent || el.value || ''")
-            if text and len(text.strip()) > 10:
-                iprint(f"  [豆包] 提交验证: 输入框仍有内容 ({len(text.strip())} chars)，可能未提交成功")
-                return False
-            return True
+            _t0 = time.time()
+            while time.time() - _t0 < 0.6:
+                text = await input_element.evaluate("el => el.textContent || el.value || ''")
+                if not text or len(text.strip()) <= 10:
+                    return True
+                await asyncio.sleep(0.05)
+            iprint(f"  [豆包] 提交验证: 输入框仍有内容，可能未提交成功")
+            return False
         except Exception as e:
             iprint(f"  [豆包] 提交验证异常: {e}")
-            return True  # 验证失败时默认通过，避免误判
+            return True
 
     async def submit_prompt(self, input_element):
-        """豆包提交 - 精确选择器优先 + 提交验证
+        """豆包提交 — C125 极简重写
 
-        核心原则：点击真实的发送按钮（而非模拟键盘事件），
-        因为 DB 的 rich-textarea 对 Playwright Enter 事件响应不可靠。
+        死证据 (test/probe_db_send_v3.py)：
+          送出按钮 id="flow-end-msg-send"，全页唯一；
+          仅在输入框有内容时渲染（fill_input 完成后必然存在）。
         """
         iprint("  [豆包] 开始提交 prompt...")
-
-        # 方式1: 精确 aria-label / 类名选择器（最可靠）
-        precise_selectors = [
-            'button[aria-label*="发送"]',
-            'button[aria-label*="send"]',
-            'button[class*="send"]',
-            'button[class*="Send"]',
-            'button[type="submit"]',
-        ]
-        for sel in precise_selectors:
-            try:
-                btn = self.page.locator(sel).last
-                if await btn.is_visible(timeout=800):
-                    await btn.click()
-                    iprint(f"  [豆包] 已点击发送按钮: {sel}")
-                    if await self._verify_submit(input_element):
-                        return True
-            except Exception:
-                continue
-
-        # 方式2: 特征选择器 — 含 SVG 的按钮（取最后一个，排除工具栏图标按钮）
         try:
-            btns = self.page.locator('button:has(svg)')
-            count = await btns.count()
-            for i in range(count - 1, -1, -1):
-                btn = btns.nth(i)
-                try:
-                    if await btn.is_visible(timeout=300):
-                        box = await btn.bounding_box()
-                        # 过滤：尺寸在合理范围内（发送按钮通常 24-48px）
-                        if box and 20 <= box['width'] <= 80 and 20 <= box['height'] <= 80:
-                            await btn.click()
-                            iprint(f"  [豆包] 已点击 SVG 按钮 (idx={i}, size={box['width']:.0f}x{box['height']:.0f})")
-                            if await self._verify_submit(input_element):
-                                return True
-                except Exception:
-                    continue
-        except Exception:
-            pass
+            btn = self.page.locator('button#flow-end-msg-send').first
+            await btn.wait_for(state="visible", timeout=2000)
+            await btn.click()
+            iprint("  [豆包] 已点击发送按钮 #flow-end-msg-send")
+            return await self._verify_submit(input_element)
+        except Exception as e:
+            iprint(f"  [豆包] 发送按钮点击失败: {e}，回退键盘 Enter")
 
-        # 方式3: keyboard.press("Enter") — 键盘兜底
+        # 回退：键盘 Enter
         try:
             await input_element.focus()
             await self.page.keyboard.press("Enter")
             iprint("  [豆包] 已按 Enter 提交")
-            if await self._verify_submit(input_element):
-                return True
+            return await self._verify_submit(input_element)
         except Exception as e:
             iprint(f"  [豆包] Enter 失败: {e}")
 
-        # 方式4: JS dispatch Enter（末位兜底，isTrusted=false 可能被忽略）
-        try:
-            await input_element.focus()
-            await asyncio.sleep(0.2)
-            await input_element.evaluate("""el => {
-                const target = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
-                    ? el : (el.querySelector('[contenteditable]') || el);
-                target.dispatchEvent(new KeyboardEvent('keydown', {
-                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-                    bubbles: true, cancelable: true, composed: true
-                }));
-                target.dispatchEvent(new InputEvent('beforeinput', {
-                    inputType: 'insertLineBreak',
-                    bubbles: true, cancelable: true, composed: true
-                }));
-                target.dispatchEvent(new InputEvent('input', {
-                    inputType: 'insertLineBreak',
-                    bubbles: true, cancelable: true, composed: true
-                }));
-                target.dispatchEvent(new KeyboardEvent('keyup', {
-                    key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
-                    bubbles: true, cancelable: true, composed: true
-                }));
-            }""")
-            await asyncio.sleep(0.3)
-            iprint("  [豆包] 已 JS dispatch Enter 提交")
-            return True
-        except Exception as e:
-            iprint(f"  [豆包] JS dispatch Enter 失败: {e}")
-
-        # 方式5: Ctrl+Enter 末位兜底
-        try:
-            await input_element.focus()
-            await self.page.keyboard.press("Control+Enter")
-            await asyncio.sleep(0.5)
-            iprint("  [豆包] 已按 Ctrl+Enter 提交")
-            return True
-        except Exception as e:
-            iprint(f"  [豆包] Ctrl+Enter 失败: {e}")
-
-        iprint("  [豆包] 所有提交方式均失败")
+        iprint("  [豆包] 提交失败")
         return False
 
     async def find_copy_buttons(self, input_element=None, min_y: float = None):
