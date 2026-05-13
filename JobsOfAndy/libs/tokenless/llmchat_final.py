@@ -7051,14 +7051,22 @@ async def main():
                     return
     
     # 初始化浏览器
+    # [PERF-PROBE] 页面load→输入就绪 20s 空白分段埋点（只打点，不改逻辑）
+    _perf_t0 = time.time()
+    def _perf(tag):
+        iprint(f"[PERF-PROBE] {tag}: +{(time.time()-_perf_t0)*1000:.0f}ms")
+    _perf("browser_init_start")
     browser_manager = BrowserManager()
     # 设置目标 URL，用于标签页复用
     browser_manager.target_url = target_url
 
     browser_connected = False
-    if browser_manager.load_state():
+    _state_loaded = browser_manager.load_state()
+    _perf(f"load_state_done(loaded={_state_loaded})")
+    if _state_loaded:
         iprint("\n[浏览器] 尝试连接已保存的浏览器...")
         browser_connected = await browser_manager.connect_to_existing_browser()
+        _perf(f"connect_to_existing_done(ok={browser_connected})")
 
     if not browser_connected:
         iprint("\n[浏览器] 启动新浏览器...")
@@ -7067,10 +7075,12 @@ async def main():
             elapsed = time.time() - monitor_start
             print(f"###MONITOR###{{\"stage\":\"error\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"error\":\"browser_launch_failed\"}}", flush=True)
             return
+        _perf("launch_new_browser_done")
         iprint("[浏览器] 等待浏览器加载...")
         # Gemini COOKIE 恢复需要一点时间
         wait_time = 2 if 'gemini.google.com' in target_url else 1
         await asyncio.sleep(wait_time)
+        _perf(f"post_launch_sleep_done({wait_time}s)")
 
     page = browser_manager.page
 
@@ -7089,6 +7099,7 @@ async def main():
 
     # 强制刷新：由 multi_search.py 通过 --refresh-page 参数传入
     force_refresh = getattr(args, 'refresh_page', False)
+    _perf(f"nav_branch_start(target_in_url={target_url in current_url},force={force_refresh},since_last={time_since_last:.0f}s)")
 
     if target_url not in current_url:
         # 不在目标页面，需要导航
@@ -7144,7 +7155,9 @@ async def main():
         # 复用浏览器，间隔≤5分钟，同一会话，不刷新
         iprint(f"\n[页面] 距上次请求 {time_since_last:.0f}秒 ≤ 5分钟，保持当前会话（不刷新）")
 
+    _perf("nav_branch_done")
     await analyze_page(page, "初始页面")
+    _perf("analyze_page_done")
 
     # ===== 方案B：验证当前页面是否为预期平台页面 =====
     current_url_after_nav = page.url
@@ -7159,12 +7172,15 @@ async def main():
             print(f"###MONITOR###{{\"stage\":\"navigate\",\"platform\":\"{platform_name}\",\"time\":{elapsed:.1f},\"action\":\"verify_nav\"}}", flush=True)
         except Exception as e:
             iprint(f"[验证] 强制导航失败: {e}")
+    _perf("domain_verify_done")
 
     # 获取平台处理器
     handler = get_platform_handler(page, target_url)
+    _perf("get_handler_done")
 
     # 检查并处理登录
     logged_in = await handler.check_login_status()
+    _perf(f"check_login_done(logged_in={logged_in})")
     if not logged_in:
         iprint("[错误] 请登录")
         login_success = await handler.wait_for_login(timeout=300)

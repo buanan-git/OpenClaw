@@ -827,7 +827,12 @@ class BrowserManager:
     async def launch_new(self, url=None):
         """启动新浏览器（增强版）"""
         # 立即打印诊断信息（避免被截断）
-        import sys
+        import sys, time as _time
+        _ln_t0 = _time.time()
+        def _lnp(tag):
+            sys.stderr.write(f"[LAUNCH-PROBE] {tag}: +{(_time.time()-_ln_t0)*1000:.0f}ms\n")
+            sys.stderr.flush()
+        _lnp("enter")
         sys.stderr.write(f"[浏览器-DIAG] launch_new 开始执行, chrome_path={self.chrome_path}\n")
         sys.stderr.flush()
 
@@ -865,11 +870,13 @@ class BrowserManager:
         await self._cleanup_playwright()
         sys.stderr.write(f"[浏览器-DIAG] 清理完成\n")
         sys.stderr.flush()
+        _lnp("cleanup_playwright_done")
 
         # 使用端口检查函数获取可用端口
         self.cdp_port = get_available_port(9223, 9299)
         sys.stderr.write(f"[浏览器-DIAG] 选择的端口: {self.cdp_port}\n")
         sys.stderr.flush()
+        _lnp(f"port_picked({self.cdp_port})")
 
         iprint(f"\n[浏览器] 启动新浏览器，调试端口: {self.cdp_port}")
         iprint(f"[浏览器] 模式: {'无头' if self.headless else '有头'}")
@@ -1059,9 +1066,16 @@ class BrowserManager:
 
             self.browser_pid = self.browser_process.pid
             iprint(f"[浏览器] 进程PID: {self.browser_pid}")
+            _lnp(f"chrome_spawned(pid={self.browser_pid})")
 
-            # 诊断：检查进程是否真的在运行
-            await asyncio.sleep(1)  # 等待 1 秒让进程启动
+            # === C126: 事件驱动等待进程就绪（原 sleep(1) 死等） ===
+            # 轮询 PID 是否 OS 可见，典型 <100ms。硬超时 2s 作为兜底。
+            _wait_pid_t0 = _time.time()
+            while _time.time() - _wait_pid_t0 < 2.0:
+                if self._is_process_running(self.browser_pid):
+                    break
+                await asyncio.sleep(0.05)
+            _lnp(f"post_spawn_wait_done(alive={self._is_process_running(self.browser_pid)})")
             if self._is_process_running(self.browser_pid):
                 sys.stderr.write(f"[浏览器-DIAG] 进程 {self.browser_pid} 正在运行\n")
                 sys.stderr.flush()
@@ -1069,9 +1083,28 @@ class BrowserManager:
                 sys.stderr.write(f"[浏览器-DIAG] 警告：进程 {self.browser_pid} 未运行！\n")
                 sys.stderr.flush()
 
-            # 等待浏览器完全启动
-            iprint("[浏览器] 等待浏览器启动 (10秒)...")
-            await asyncio.sleep(10)
+            # === C126: 事件驱动等待 CDP WebSocket 就绪（原 sleep(10) 死等） ===
+            # 轮询 http://127.0.0.1:port/json/version 返回 200。
+            # 典型 ~1s 就绪；硬超时 15s 兜底（覆盖 cycle=63 输入法阻塞等历史边缘场景）。
+            # HTTP 200 比"端口 listen"严格一级，规避 cycle=63 race（端口已监听但 CDP 未就绪）。
+            iprint("[浏览器] 等待 CDP WebSocket 就绪（最长 15s）...")
+            import urllib.request as _urlreq
+            _cdp_ready = False
+            _cdp_wait_t0 = _time.time()
+            while _time.time() - _cdp_wait_t0 < 15.0:
+                if is_port_in_use(self.cdp_port):
+                    try:
+                        with _urlreq.urlopen(
+                            f"http://127.0.0.1:{self.cdp_port}/json/version",
+                            timeout=0.5
+                        ) as _r:
+                            if _r.status == 200:
+                                _cdp_ready = True
+                                break
+                    except Exception:
+                        pass
+                await asyncio.sleep(0.2)
+            _lnp(f"cdp_wait_done(ready={_cdp_ready},elapsed={(_time.time()-_cdp_wait_t0)*1000:.0f}ms)")
 
             # 诊断：检查端口是否被监听
             if is_port_in_use(self.cdp_port):
@@ -1080,6 +1113,7 @@ class BrowserManager:
             else:
                 sys.stderr.write(f"[浏览器-DIAG] 警告：端口 {self.cdp_port} 未监听！CDP 可能未启动\n")
                 sys.stderr.flush()
+            _lnp(f"port_check_done(listening={is_port_in_use(self.cdp_port)})")
 
             # 通过playwright连接
             sys.stderr.write(f"[浏览器-DIAG] 启动 Playwright...\n")
@@ -1088,6 +1122,7 @@ class BrowserManager:
             self.playwright = await async_playwright().start()
             sys.stderr.write(f"[浏览器-DIAG] Playwright 启动成功，尝试连接 CDP...\n")
             sys.stderr.flush()
+            _lnp("playwright_started")
 
             # 尝试多次连接，增加等待时间
             max_retries = 10
@@ -1098,6 +1133,7 @@ class BrowserManager:
                         f"http://127.0.0.1:{self.cdp_port}"
                     )
                     iprint(f"[浏览器] 第{i+1}次连接成功")
+                    _lnp(f"cdp_connected(attempt={i+1})")
                     break
                 except Exception as e:
                     if i < max_retries - 1:
@@ -1114,7 +1150,8 @@ class BrowserManager:
             # 获取context和page
             self.context = self.browser.contexts[0] if self.browser.contexts else await self.browser.new_context()
             self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
-            
+            _lnp("context_page_ready")
+
             # 验证页面是否可用
             try:
                 await self.page.evaluate('1')
@@ -1122,10 +1159,12 @@ class BrowserManager:
             except Exception as e:
                 iprint(f"[浏览器] 页面验证失败: {e}")
                 self.page = await self.context.new_page()
-            
+            _lnp("page_validated")
+
             # 保存状态
             self.save_state()
             iprint("[浏览器] 新浏览器启动并连接成功")
+            _lnp("launch_new_exit_ok")
             return True
             
         except Exception as e:
