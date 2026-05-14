@@ -4,7 +4,7 @@
 # ============================================
 
 # ==================== 子仓库（独立管理）====================
-# 这些目录有独立的 .git 仓库，不纳入父仓库管理
+# 这些仓库有独立的 git 仓库，以 submodule 形式管理
 JobsOfAndy/TokenLess/
 
 # ==================== Python ====================
@@ -250,27 +250,6 @@ TokenLess/history/
 TokenLess/llmRsp/
 TokenLess/openclawprompts/
 TokenLess/__pycache__/
-
-# BaiduOKR_WeeklyReport 项目
-BaiduOKR_WeeklyReport/chrome_data/
-BaiduOKR_WeeklyReport/browser_debug/
-BaiduOKR_WeeklyReport/build/
-BaiduOKR_WeeklyReport/build_nuitka/
-BaiduOKR_WeeklyReport/dist/
-BaiduOKR_WeeklyReport/python/
-BaiduOKR_WeeklyReport/release/
-BaiduOKR_WeeklyReport/scripts/browser_debug/
-BaiduOKR_WeeklyReport/scripts/__pycache__/
-
-# libs 共享库 — 精确排除，核心模块受版本控制
-JobsOfAndy/libs/__pycache__/
-JobsOfAndy/libs/history/
-JobsOfAndy/libs/__MACOSX/
-JobsOfAndy/libs/icafe-card-assistant/
-JobsOfAndy/libs/tokenless/config/browser_state*.json
-JobsOfAndy/libs/tokenless/config/history/
-JobsOfAndy/libs/tokenless/logs/
-JobsOfAndy/libs/tokenless/llmRsp/
 
 # ==================== 保留的重要文件 ====================
 # 即使上级目录被忽略，这些文件仍然跟踪
