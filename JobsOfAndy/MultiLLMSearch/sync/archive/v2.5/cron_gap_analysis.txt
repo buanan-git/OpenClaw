@@ -1,8 +1,0 @@
-Traceback (most recent call last):
-  File "<string>", line 15, in <module>
-  File "C:\Program Files\Python312\Lib\_strptime.py", line 554, in _strptime_datetime
-    tt, fraction, gmtoff_fraction = _strptime(data_string, format)
-                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "C:\Program Files\Python312\Lib\_strptime.py", line 336, in _strptime
-    raise ValueError("unconverted data remains: %s" %
-ValueError: unconverted data remains: +

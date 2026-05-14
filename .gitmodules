@@ -1,0 +1,27 @@
+[submodule "JobsOfAndy/libs"]
+  path = JobsOfAndy/libs
+  url = https://github.com/buanan-git/OpenClaw-libs.git
+[submodule "JobsOfAndy/MultiLLMSearch"]
+  path = JobsOfAndy/MultiLLMSearch
+  url = https://github.com/buanan-git/OpenClaw-MultiLLMSearch.git
+[submodule "JobsOfAndy/BaiduOKR_WeeklyReport"]
+  path = JobsOfAndy/BaiduOKR_WeeklyReport
+  url = https://github.com/buanan-git/OpenClaw-BaiduOKR_WeeklyReport.git
+[submodule "JobsOfAndy/ABPltf"]
+  path = JobsOfAndy/ABPltf
+  url = https://github.com/buanan-git/OpenClaw-ABPltf.git
+[submodule "JobsOfAndy/workLog"]
+  path = JobsOfAndy/workLog
+  url = https://github.com/buanan-git/OpenClaw-workLog.git
+[submodule "JobsOfAndy/MsgCenter"]
+  path = JobsOfAndy/MsgCenter
+  url = https://github.com/buanan-git/OpenClaw-msgCenter.git
+[submodule "JobsOfAndy/DevManagementPlatform"]
+  path = JobsOfAndy/DevManagementPlatform
+  url = https://github.com/buanan-git/OpenClaw-DevManagementPlatform.git
+[submodule "JobsOfAndy/IDCCheckLIst"]
+  path = JobsOfAndy/IDCCheckLIst
+  url = https://github.com/buanan-git/OpenClaw-IDCCheckLIst.git
+[submodule "JobsOfAndy/OfficalRelease"]
+  path = JobsOfAndy/OfficalRelease
+  url = https://github.com/buanan-git/OpenClaw-OfficalRelease.git
