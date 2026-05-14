@@ -1,10 +1,7 @@
 {
-  "env": {
-    "CLAUDE_ROLE": "dev"
-  },
   "permissions": {
     "allow": [
-      "Bash(python -c *)",
+      "Bash(python -c \"import sys; print\\(''Python:'', sys.version\\); import selenium; print\\(''selenium OK''\\); import requests; print\\(''requests OK''\\)\")",
       "Bash(netstat -ano)",
       "Bash(findstr \"922\")",
       "Bash(tasklist:*)",
@@ -12,32 +9,11 @@
       "Bash(findstr \"922[0-9]\")",
       "Read(//d//**)",
       "Bash(cd:*)",
-      "Bash(rm -f *)",
-      "Bash(mv *)",
-      "Bash(git *)",
-      "Bash(gh *)",
-      "Write(**/MultiLLMSearch/sync/communication.log)",
-      "Write(**/MultiLLMSearch/sync/token.json)",
-      "Write(**/releaseLog/cycle_reports/*)",
-      "Read(**/releaseLog/cycle_reports/*)",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/cron_analysis.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/cron_detail.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/cron_gap_analysis.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/build_and_test_checklist.md\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/windows-task-guide.md\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_output.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_parsed.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_period.json\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/freeze_session_detail.txt\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(mv \"D:/OpenClaw/JobsOfAndy/.claude/parse_events.py\" \"D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/archive/v2.5/\")",
-      "Bash(rm -rf D:/OpenClaw/JobsOfAndy/MultiLLMSearch/sync/__pycache__/)",
-      "Bash(rm -f D:/OpenClaw/JobsOfAndy/.claude/scheduled_tasks.lock)",
-      "Bash(echo \"\")",
-      "Bash(echo \"---\")",
-      "Bash(echo \"## Cycle 78 — code_ready\")",
-      "Bash(echo \"**ts:** 2026-05-09T$\\(date +%H:%M\\)\")",
-      "Bash(echo \"**from:** dev\")"
+      "Bash(timeout 3 python scripts/windows_test_agent.py)"
     ]
+  },
+  "env": {
+    "CLAUDE_ROLE": "dev"
   },
   "hooks": {
     "SessionStart": [
@@ -54,11 +30,10 @@
           },
           {
             "type": "command",
-            "command": "python tools/launch/claude_ps.py 2>/dev/null || true"
+            "command": "python .claude/sync/claude_ps.py 2>/dev/null || true"
           }
         ]
       }
     ]
-  },
-  "autoMemoryDirectory": ".claude/memory/dev"
+  }
 }

@@ -17,7 +17,6 @@
   "env": {
     "CLAUDE_ROLE": "dev2"
   },
-  "autoMemoryDirectory": ".claude/memory/dev2",
   "hooks": {
     "SessionStart": [
       {
@@ -52,7 +51,6 @@
       }
     ]
   },
-  "autoMemoryDirectory": ".claude/memory/dev2",
   "autoCompactEnabled": true,
   "autoCompactWindow": 150000
 }
