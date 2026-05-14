@@ -1,0 +1,18 @@
+#!/bin/sh
+#
+# pre-commit hook — 自动暂存所有有更新的 submodule
+#
+# 安装方式（在元仓库根目录执行）:
+#   git config core.hooksPath scripts/hooks
+#
+# 效果: 每次 `git commit` 时自动检测并 git add 所有有 new commits 的子模块
+# 无需手动 git add <submodule-path>
+
+for submodule in $(git submodule --quiet foreach 'echo "$displaypath"'); do
+    if git diff --quiet -- "$submodule" 2>/dev/null; then
+        : # 无变化
+    else
+        echo "[pre-commit] auto-stage submodule: $submodule"
+        git add "$submodule"
+    fi
+done
