@@ -51,6 +51,7 @@ env/
 # ==================== 浏览器相关 ====================
 # Chrome 用户数据
 chrome_data/
+chrome_data*/
 browser_debug/
 Default/
 BrowserMetrics/
@@ -90,7 +91,21 @@ playwright-data/
 *.temp
 *.bak
 *.backup
+*.backup_*
+*.bak_*
 *.old
+
+# ==================== 备份/归档目录 ====================
+phase8_backup/
+**/_archive_*/
+JobsOfAndy/.claude/settings.dev.backup_*.json
+JobsOfAndy/.claude/settings.*.backup_*.json
+Openclaw相关/
+
+# ==================== 运行时状态（脱管） ====================
+JobsOfAndy/.claude/scheduled_tasks.json
+JobsOfAndy/.claude/scheduled_tasks.lock
+JobsOfAndy/.claude/sync/communication.log
 
 # ==================== 操作系统 ====================
 # macOS
