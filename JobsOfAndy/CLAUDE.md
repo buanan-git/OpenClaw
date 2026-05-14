@@ -210,44 +210,57 @@
 
 ## 仓库概述
 
-本仓库包含多个百度内部 Python 自动化工具，以及一套双 Claude 实例（cc4dev + cc4qa）协作系统。
+本仓库（元仓库）包含多个百度内部 Python 自动化工具，以及一套双 Claude 实例（cc4dev + cc4qa）协作系统。
+所有项目已拆分为独立的 GitHub 仓库，以 submodule 引用。
 
-| 项目                        | 说明                                                | 入口                          |
-| ------------------------- | ------------------------------------------------- | --------------------------- |
-| **BaiduOKR_WeeklyReport** | OKR 周报自动生成与提交                                     | port 8081, `python main.py` |
-| **MultiLLMSearch**        | 多 LLM 平台对比搜索与聚合                                   | port 8082, `python main.py` |
-| **workLog**               | EOP 工时自动填报                                        | `python 工时填报自动脚本.py`        |
-| **DevManagementPlatform** | 研发管理 Web 前端                                       | -                           |
-| **msgCenter**             | 消息中心 Web 前端                                       | -                           |
-| **libs/**                 | 共享模块（config_loader, llmapi, browser_automation 等） | 通过 `sys.path.insert()` 引用   |
+| 项目 | 说明 | 入口 | GitHub 仓库 |
+| --- | --- | --- | --- |
+| **BaiduOKR_WeeklyReport** | OKR 周报自动生成与提交 | port 8081, `python main.py` | [OpenClaw-BaiduOKR_WeeklyReport](https://github.com/buanan-git/OpenClaw-BaiduOKR_WeeklyReport) |
+| **MultiLLMSearch** | 多 LLM 平台对比搜索与聚合 | port 8082, `python main.py` | [OpenClaw-MultiLLMSearch](https://github.com/buanan-git/OpenClaw-MultiLLMSearch) |
+| **workLog** | EOP 工时自动填报 | `python 工时填报自动脚本.py` | [OpenClaw-workLog](https://github.com/buanan-git/OpenClaw-workLog) |
+| **DevManagementPlatform** | 研发管理 Web 前端 | - | [OpenClaw-DevManagementPlatform](https://github.com/buanan-git/OpenClaw-DevManagementPlatform) |
+| **msgCenter** | 消息中心 Web 前端 | - | [OpenClaw-msgCenter](https://github.com/buanan-git/OpenClaw-msgCenter) |
+| **ABPltf** | AB 平台工具 | - | [OpenClaw-ABPltf](https://github.com/buanan-git/OpenClaw-ABPltf) |
+| **IDCCheckLIst** | IDC 检查列表 | `cc4dev2.bat` | [OpenClaw-IDCCheckLIst](https://github.com/buanan-git/OpenClaw-IDCCheckLIst) |
+| **OfficalRelease** | 发布包存档 | - | [OpenClaw-OfficalRelease](https://github.com/buanan-git/OpenClaw-OfficalRelease) |
+| **libs** | 共享 Python 包（pip 包） | `pip install -e .` | [OpenClaw-libs](https://github.com/buanan-git/OpenClaw-libs) |
 
 ## Build System
 
-两个主要项目均使用 PyInstaller 构建。
+项目使用 PyInstaller 构建，libs 已改造为 pip 包（`src/` layout）：
 
 ```bash
-# 从项目目录执行
+# libs 本地开发安装
+cd JobsOfAndy/libs
+pip install -e .
+
+# 构建项目（进入各 submodule 目录）
 cd BaiduOKR_WeeklyReport  # 或 MultiLLMSearch
 python scripts/build.py
-
-# 选项
---skip-mac-export  # 跳过 Mac 源码导出
---export-mac       # 仅导出 Mac 源码
---skip-deps        # 跳过依赖安装
 ```
 
-通用依赖：`playwright`, `pyperclip`, `aiohttp-socks`
+通用依赖同各项目 `requirements.txt`。
+
+## Git Submodule 管理
 
 ```bash
-pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --trusted-host pypi.tuna.tsinghua.edu.cn
+# 初始化/更新所有 submodule
+git submodule update --init --recursive
+
+# 更新特定 submodule 到最新
+git submodule update --remote JobsOfAndy/libs
+
+# 首次克隆元仓库后
+git clone git@github.com:buanan-git/OpenClaw.git
+git submodule update --init --recursive
 ```
 
 ## 通用开发规范
 
 ### libs/ 使用规则
 
-1. **Single source of truth** — 不在项目 `scripts/` 下创建副本
-2. 构建脚本从 `libs/` 复制到发布包，开发时通过 `sys.path.insert()` 引用
+1. **Single source of truth** — 所有项目通过 pip 安装的 `libs` 包引用，不在项目内创建副本
+2. 开发用 `pip install -e .`，构建时从 pip 包安装
 3. 项目专属配置放在各自的 `config/config.json`，不放在共享模块
 
 ### 浏览器自动化
