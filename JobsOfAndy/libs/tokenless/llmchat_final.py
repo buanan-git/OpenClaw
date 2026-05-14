@@ -224,15 +224,6 @@ _find_first_available = _ba_module.find_first_available
 _find_all_parallel = _ba_module.find_all_parallel
 _SelectorPriorityManager = _ba_module.SelectorPriorityManager
 _PreloadManager = _ba_module.PreloadManager
-else:
-    # 未找到外部模块，报错退出
-    print(f"\n[FATAL] 未找到浏览器自动化模块！")
-    print(f"[FATAL] 搜索路径:")
-    for i, p in enumerate(_external_module_paths):
-        exists = "✓ 存在" if p.exists() else "✗ 不存在"
-        print(f"[FATAL]   {i+1}. {p} ({exists})")
-    print(f"[FATAL] 请确保 libs/browser/browser_automation.py 文件存在且可访问")
-    sys.exit(1)
 
 # ==================== Python 3.14+ 兼容性修复 ====================
 PY_VERSION = sys.version_info
