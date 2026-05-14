@@ -255,6 +255,45 @@ git clone git@github.com:buanan-git/OpenClaw.git
 git submodule update --init --recursive
 ```
 
+## 提交工作流（跨仓库自动编排）
+
+本仓库由元仓库 + 9 个子模块仓库组成。**用户说"提交"，不需要关心在哪个目录**，实例自动处理：
+
+### 规则
+
+1. **全量检测** — 先 `git status` 检查元仓库和所有子模块的变更
+2. **子模块优先** — 有变更的子模块先提交，再更新元仓库指针
+3. **元仓最后** — 元仓库的 pre-commit hook 自动暂存子模块指针更新
+4. **推送确认** — push 到远端前必须二次确认用户
+
+### 实例执行流程
+
+```
+用户: "提交这些改动"
+
+1.  在元仓库根目录运行 git status
+2.  检查所有子模块是否有变更（modified / untracked content）
+3.  FOR each 有变更的子模块:
+    a. cd <子模块路径>
+    b. git add -A
+    c. git commit -m "<描述>"
+4.  IF 有子模块提交了:
+    a. git add <子模块路径>   # 更新指针，pre-commit hook 自动执行
+    b. git commit -m "chore: 更新 <子模块> submodule 指针"
+5.  IF 元仓库有变更（子模块指针之外的变更）:
+    a. git add -A
+    b. git commit -m "<描述>"
+6.  询问用户是否 push
+```
+
+### 注意事项
+
+- 不要问"你要提交哪个仓库"——用户不关心这个
+- commit message 由实例根据 diff 起草
+- push 前必须停下确认（防止误推远端）
+
+---
+
 ## 通用开发规范
 
 ### libs/ 使用规则
