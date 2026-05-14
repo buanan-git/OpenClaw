@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "libs"
+version = "1.0.0"
+description = "OpenClaw 共享库 — 多 LLM 平台浏览器自动化与配置管理"
+requires-python = ">=3.8"
+dependencies = [
+    "aiohttp",
+    "pyperclip",
+    "playwright",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

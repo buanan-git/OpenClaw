@@ -2,8 +2,8 @@
 Claude 进程窗口聚焦工具 — 将指定 PID 的 Claude 窗口带到前台。
 
 用法:
-  python .claude/sync/claude_focus.py           # 交互式选择要聚焦的进程
-  python .claude/sync/claude_focus.py <PID>     # 直接聚焦指定 PID 的窗口
+  python MultiLLMSearch/sync/claude_focus.py           # 交互式选择要聚焦的进程
+  python MultiLLMSearch/sync/claude_focus.py <PID>     # 直接聚焦指定 PID 的窗口
 """
 import sys
 import subprocess
@@ -94,7 +94,7 @@ def main():
             result = focus_pid(target)
             print(result or "窗口已聚焦（但可能最小化到系统托盘）")
         except ValueError:
-            print("用法: python .claude/sync/claude_focus.py <PID>")
+            print("用法: python MultiLLMSearch/sync/claude_focus.py <PID>")
         return
 
     # 交互式模式

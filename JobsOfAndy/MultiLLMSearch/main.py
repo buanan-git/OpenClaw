@@ -68,13 +68,7 @@ if _IS_FROZEN:
     if SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, SCRIPTS_DIR)
 else:
-    # 开发环境: 共享库直接从 libs/ 加载
-    _libs_tokenless = str(Path(BASE_DIR).parent / "libs" / "tokenless")
-    if os.path.isdir(_libs_tokenless) and _libs_tokenless not in sys.path:
-        sys.path.insert(0, _libs_tokenless)
-    _libs_browser = str(Path(BASE_DIR).parent / "libs" / "browser")
-    if os.path.isdir(_libs_browser) and _libs_browser not in sys.path:
-        sys.path.insert(0, _libs_browser)
+    # 开发环境: 共享库通过 pip install -e 加载
     if SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, SCRIPTS_DIR)
 
@@ -1180,7 +1174,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 print(f"[save-apikey] 已同步保存到 {saved_count} 个 hybrid 平台", flush=True)
                 # 清除 ConfigLoader 单例缓存，确保子模块重新加载配置
                 try:
-                    import config_loader as _cl
+                    from libs import config_loader as _cl
                     _cl.ConfigLoader.clear_cache()
                 except Exception as e:
                     print(f"[save-apikey] clear_cache 失败: {e}", flush=True)

@@ -207,98 +207,23 @@ os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
 # ==================== 导入外部浏览器自动化模块 ====================
 # 尝试从 BaiduOKR_WeeklyReport 项目导入浏览器自动化模块
-_BROWSER_AUTOMATION_LOADED = False
-_BROWSER_AUTOMATION_PATH = None
+_BROWSER_AUTOMATION_LOADED = True
+from libs.browser import browser_automation as _ba_module
 
-# 查找外部模块路径
-_external_module_paths = [
-    # 同目录（Mac打包/单目录部署场景）
-    Path(__file__).parent / "browser_automation.py",
-    Path(__file__).parent / "browser_automation.pyc",  # 支持 .pyc 文件
-    # 共享库目录（libs/browser/）— llmchat_final.py 在 libs/tokenless/ 下
-    Path(__file__).parent.parent / "browser" / "browser_automation.py",
-    Path(__file__).parent.parent / "browser" / "browser_automation.pyc",
-    # 共享库目录（从 project_root 出发）
-    config.project_root.parent / "browser" / "browser_automation.py",
-    config.project_root.parent / "browser" / "browser_automation.pyc",
-    # 从 project_root 向上多一级再找 libs/browser/（适配 PROJECT_ROOT=MultiLLMSearch 等场景）
-    config.project_root.parent / "libs" / "browser" / "browser_automation.py",
-    config.project_root.parent / "libs" / "browser" / "browser_automation.pyc",
-    # 兼容旧结构（libs/ 根目录）
-    config.project_root.parent / "browser_automation.py",
-    config.project_root.parent / "browser_automation.pyc",
-    # Windows 绝对路径（备用）
-    Path(r"D:\OpenClaw\JobsOfAndy\libs\browser\browser_automation.py"),
-]
-
-# PyInstaller 打包环境：__file__ 可能指向 _MEIPASS 根目录而非 scripts/ 子目录
-# 需要额外搜索 _MEIPASS/scripts/ 和 EXE 所在目录/scripts/
-# 同时支持 .py 和 .pyc 文件（混淆可能输出 .pyc）
-if getattr(sys, 'frozen', False):
-    _meipass = Path(getattr(sys, '_MEIPASS', ''))
-    _exe_dir = Path(sys.executable).parent
-    _extra_paths = [
-        _meipass / "scripts" / "browser_automation.py",
-        _meipass / "scripts" / "browser_automation.pyc",  # 支持 .pyc 文件
-        _meipass / "browser_automation.py",
-        _meipass / "browser_automation.pyc",
-        _exe_dir / "scripts" / "browser_automation.py",
-        _exe_dir / "scripts" / "browser_automation.pyc",  # 支持 .pyc 文件
-        _exe_dir / "browser_automation.py",
-        _exe_dir / "browser_automation.pyc",
-        # 目录模式下 _internal/ 子目录
-        _exe_dir / "_internal" / "scripts" / "browser_automation.py",
-        _exe_dir / "_internal" / "scripts" / "browser_automation.pyc",  # 支持 .pyc 文件
-    ]
-    for _p in _extra_paths:
-        if _p not in _external_module_paths:
-            _external_module_paths.append(_p)
-
-for _path in _external_module_paths:
-    if _path.exists():
-        _BROWSER_AUTOMATION_PATH = _path
-        break
-
-if _BROWSER_AUTOMATION_PATH:
-    try:
-        if DEBUG:
-            print(f"[浏览器模块] 发现外部模块: {_BROWSER_AUTOMATION_PATH}")
-        import importlib.util
-        _spec = importlib.util.spec_from_file_location("browser_automation", _BROWSER_AUTOMATION_PATH)
-        _ba_module = importlib.util.module_from_spec(_spec)
-        _spec.loader.exec_module(_ba_module)
-
-        # 导入类和函数
-        _ExternalBrowserManager = _ba_module.BrowserManager
-        _ExternalHistoryManager = _ba_module.HistoryManager
-        _ExternalBaseElementFinder = _ba_module.BaseElementFinder
-        _highlight_element_with_index = _ba_module.highlight_element_with_index
-        _clear_all_highlights = _ba_module.clear_all_highlights
-        _print_element_info = _ba_module.print_element_info
-        _get_element_info = _ba_module.get_element_info
-        _get_selector_for_element = _ba_module.get_selector_for_element
-        _analyze_page = _ba_module.analyze_page
-        # 优化4、5、6: 新增工具
-        _find_first_available = _ba_module.find_first_available
-        _find_all_parallel = _ba_module.find_all_parallel
-        _SelectorPriorityManager = _ba_module.SelectorPriorityManager
-        _PreloadManager = _ba_module.PreloadManager
-
-        _BROWSER_AUTOMATION_LOADED = True
-        if DEBUG:
-            print(f"[浏览器模块] ✅ 外部模块加载成功")
-    except Exception as e:
-        print(f"[浏览器模块] ❌ 外部模块加载失败: {e}")
-        import traceback
-        traceback.print_exc()
-        # 外部模块加载失败，记录详细信息后退出
-        print(f"\n[FATAL] 浏览器自动化模块加载失败！")
-        print(f"[FATAL] 搜索路径:")
-        for i, p in enumerate(_external_module_paths):
-            exists = "✓ 存在" if p.exists() else "✗ 不存在"
-            print(f"[FATAL]   {i+1}. {p} ({exists})")
-        print(f"[FATAL] 请确保 libs/browser/browser_automation.py 文件存在且可访问")
-        sys.exit(1)
+# 导入类和函数
+_ExternalBrowserManager = _ba_module.BrowserManager
+_ExternalHistoryManager = _ba_module.HistoryManager
+_ExternalBaseElementFinder = _ba_module.BaseElementFinder
+_highlight_element_with_index = _ba_module.highlight_element_with_index
+_clear_all_highlights = _ba_module.clear_all_highlights
+_print_element_info = _ba_module.print_element_info
+_get_element_info = _ba_module.get_element_info
+_get_selector_for_element = _ba_module.get_selector_for_element
+_analyze_page = _ba_module.analyze_page
+_find_first_available = _ba_module.find_first_available
+_find_all_parallel = _ba_module.find_all_parallel
+_SelectorPriorityManager = _ba_module.SelectorPriorityManager
+_PreloadManager = _ba_module.PreloadManager
 else:
     # 未找到外部模块，报错退出
     print(f"\n[FATAL] 未找到浏览器自动化模块！")
@@ -806,23 +731,51 @@ async def get_page_content(page):
             except Exception:
                 pass
 
+        # QW: 专属快速路径 —— 锁定最新 answer/message item 的 innerText，
+        # 未就绪返回 null 让外层继续轮询；防止降级到 body.innerText 抓到导航栏文本
+        if 'qianwen.com' in _url or 'tongyi.aliyun.com' in _url:
+            try:
+                qw_text = await page.evaluate("""() => {
+                    const list = document.querySelectorAll('[class*="answerItem"], [class*="answer-item"], [class*="message-item"]');
+                    if (!list.length) return null;
+                    const last = list[list.length - 1];
+                    const text = (last.innerText || last.textContent || '').trim();
+                    if (text.length > 20) return text;
+                    return null;
+                }""")
+                if qw_text:
+                    return qw_text
+            except Exception:
+                pass
+
         # GM: shadow DOM 深度穿透，获取最新响应的文本内容
         if 'gemini.google.com' in _url:
             try:
                 gm_text = await page.evaluate("""() => {
-                    // 1. model-response shadow DOM
-                    const mr = document.querySelector('model-response:last-of-type');
-                    if (mr && mr.shadowRoot) {
-                        const text = mr.shadowRoot.textContent || '';
-                        if (text.trim().length > 20) return text.trim();
+                    // C130: `:last-of-type` 在 Gemini 新 UI 失效，必须用 querySelectorAll + length-1
+                    // 1. 最新 model-response（优先 shadow DOM，回退 innerText）
+                    const mrAll = document.querySelectorAll('model-response');
+                    const mr = mrAll.length > 0 ? mrAll[mrAll.length - 1] : null;
+                    if (mr) {
+                        if (mr.shadowRoot) {
+                            const text = mr.shadowRoot.textContent || '';
+                            if (text.trim().length > 20) return text.trim();
+                        }
+                        const innerText = (mr.innerText || mr.textContent || '').trim();
+                        if (innerText.length > 20) return innerText;
                     }
-                    // 2. chat-turn-container shadow DOM
-                    const ct = document.querySelector('chat-turn-container:last-of-type');
-                    if (ct && ct.shadowRoot) {
-                        const text = ct.shadowRoot.textContent || '';
-                        if (text.trim().length > 20) return text.trim();
+                    // 2. 最新 chat-turn-container
+                    const ctAll = document.querySelectorAll('chat-turn-container');
+                    const ct = ctAll.length > 0 ? ctAll[ctAll.length - 1] : null;
+                    if (ct) {
+                        if (ct.shadowRoot) {
+                            const text = ct.shadowRoot.textContent || '';
+                            if (text.trim().length > 20) return text.trim();
+                        }
+                        const ctText = (ct.innerText || ct.textContent || '').trim();
+                        if (ctText.length > 20) return ctText;
                     }
-                    // 3. 全量 shadow DOM 穿透
+                    // 3. 全量 shadow DOM 穿透兜底
                     function collectShadowText(root, depth) {
                         if (depth > 8) return '';
                         let text = '';
@@ -911,6 +864,7 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _is_qw = 'qianwen.com' in _url
     _is_ds = 'deepseek.com' in _url  # Cycle 46: DS detection 专项修复（API hybrid 平台缩短噪声窗口）
     _is_cd = 'claude.ai' in _url  # C57: CD 连续增量 DOM 更新豁免标记
+    _is_gpt = 'chatgpt.com' in _url or 'chat.openai.com' in _url
 
     # ===== 关键修复：开始检测前先滚动到页面底部 =====
     # 后台窗口不会自动滚动，必须强制滚动确保能看到最新响应
@@ -960,11 +914,16 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                 // 如果不先处理 Gemini，.markdown 会命中历史对话导致基线虚高，
                 // 新响应在 shadow DOM 里，无法被 .markdown 检测到，判定为"提交失败"
                 // Gemini 2026 UI 兼容：尝试多种选择器定位最新响应
-                const gmSelectors = ['model-response:last-of-type', 'chat-turn-container:last-of-type', 'div[data-turn-id]:last-of-type', 'message-content:last-of-type'];
+                // C130: `:last-of-type` 在 Gemini 新 UI 失效 — 每个 model-response 在独立的
+                // conversation-container 里（siblingMRsInParent=1），每个 MR 都算"父级 last-of-type"
+                // querySelector 永远返回文档第一个匹配 = MR#0 = 最老响应
+                // 实测 probe_gm_selector_bug.py: lastOfType=MR#0(904), lastByIdx=MR#8(1385), match=false
+                // 必须用 querySelectorAll + length-1 取真正的最新元素
+                const gmSelectors = ['model-response', 'chat-turn-container', 'div[data-turn-id]', 'message-content'];
                 let lastModelResponse = null;
                 for (const sel of gmSelectors) {
-                    lastModelResponse = document.querySelector(sel);
-                    if (lastModelResponse) break;
+                    const list = document.querySelectorAll(sel);
+                    if (list.length > 0) { lastModelResponse = list[list.length - 1]; break; }
                 }
                 if (lastModelResponse) {
                     function getShadowText(el) {
@@ -1132,8 +1091,11 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             dprint(f"  [诊断] 获取豆包初始数量失败: {e}")
     elif _is_km:
         try:
-            initial_item_counts['km_segment'] = await page.evaluate("""() => document.querySelectorAll('[class*="segment-assistant"]').length""")
-            print(f"  [诊断] Kimi初始 segment-assistant 数量: {initial_item_counts['km_segment']}")
+            # C???: segment-assistant 会同时匹配 body + segment-assistant-actions-content + 外层 wrapper，
+            # 导致计数虚高且难以对齐"新消息"。CDP probe 实测 chat-content-item-assistant 干净可靠：
+            # idle/generating/done 都是 1:1 对应 assistant 消息
+            initial_item_counts['km_segment'] = await page.evaluate("""() => document.querySelectorAll('[class*="chat-content-item-assistant"]').length""")
+            print(f"  [诊断] Kimi初始 chat-content-item-assistant 数量: {initial_item_counts['km_segment']}", file=sys.stderr, flush=True)
         except Exception as e:
             dprint(f"  [诊断] 获取Kimi初始数量失败: {e}")
     elif 'qianwen.com' in _url:
@@ -1148,6 +1110,14 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             print(f"  [诊断] Claude初始 assistant 消息数量: {initial_item_counts['cd_message']}")
         except Exception as e:
             dprint(f"  [诊断] 获取Claude初始数量失败: {e}")
+    elif 'deepseek.com' in _url:
+        try:
+            # DS: 记录 ds-icon-button--m 总数。Done 时新 assistant 消息的 action bar
+            # （5 个图标）出现，iconM 相对于 generating 期间的稳定值 +5（CDP probe 实测）
+            initial_item_counts['ds_icon_m'] = await page.evaluate("""() => document.querySelectorAll('div[class*="ds-icon-button--m"]').length""")
+            print(f"  [诊断] DeepSeek初始 ds-icon-button--m 数量: {initial_item_counts['ds_icon_m']}")
+        except Exception as e:
+            dprint(f"  [诊断] 获取DeepSeek初始数量失败: {e}")
 
     # ===== 第一阶段：等待首次内容变化（最多50秒，特殊平台延长）=====
     # 历史：10s → 20s → 50s，冷启动（首次打开浏览器）时 Kimi 等首次内容变化超过 30s
@@ -1172,24 +1142,16 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                 () => {
                     // Gemini：检测生成动画/加载指示器/新model-response出现
                     if (window.location.hostname.includes('gemini')) {
-                        // 方式1: 正在加载的 mat-progress-bar 或 thinking 动画
+                        // C129: 双态 CDP probe 实测（probe_gm_done_timeline.py）裁剪剩余信号:
+                        //   ✅ 方式1b [class*="thinking"]: 1→0 干净边沿（生成中 thinkingVis=1, 完成瞬间=0）
+                        //   ⚠️ 方式1a mat-progress-bar: 此次 run 全程未出现（Gemini 新 UI 已不用），但保留兼容
+                        //   ❌ 方式2 contenteditable=false: 全程 true，永不触发 → 删除
+                        //   ✅ 方式3 stopBtn: True→False 干净边沿
+                        // 方式1: 进度条或 thinking 动画
                         if (document.querySelector('mat-progress-bar, [class*="thinking"], [class*="generating"]')) return 'gm_progress';
-                        // 方式2: 输入框变成只读（提交后 Gemini 禁用输入）
-                        const ta = document.querySelector('rich-textarea [contenteditable]');
-                        if (ta && ta.getAttribute('contenteditable') === 'false') return 'gm_input_disabled';
-                        // 方式3: 停止生成按钮出现（限制只查找可见的小按钮，避免遍历全量DOM）
+                        // 方式3: 停止生成按钮出现
                         const stopBtn = document.querySelector('button[aria-label*="Stop"], button[aria-label*="stop"], button[aria-label*="停止"]');
                         if (stopBtn && stopBtn.getBoundingClientRect().height > 0) return 'gm_stop_btn';
-                        // 方式4: 新 model-response 的 shadow DOM 开始有内容（哪怕很少）
-                        const allMR = document.querySelectorAll('model-response');
-                        if (allMR.length > 0) {
-                            const last = allMR[allMR.length - 1];
-                            const t = (last.shadowRoot ? last.shadowRoot.textContent : '') || last.textContent || '';
-                            if (t.trim().length > 10) return 'gm_new_content';
-                        }
-                        // 方式5: 发送按钮 disabled（GM 生成期间发送按钮为灰色不可点击）
-                        const sendBtn = document.querySelector('button[aria-label*="Send"], button[aria-label*="发送"], button[aria-label*="send"]');
-                        if (sendBtn && (sendBtn.hasAttribute('disabled') || sendBtn.getAttribute('aria-disabled') === 'true' || sendBtn.classList.contains('disabled'))) return 'gm_send_disabled';
                         return null;
                     }
                     // 豆包：检测生成状态
@@ -1252,6 +1214,31 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
 
     while not first_change and (time.time() - start_time) < max_wait_first:
         await asyncio.sleep(check_interval)
+
+        # CD 平台限流检测 —— 两类 UI 特征：
+        #   ① 输入框上方横幅："You are out of free messages until X AM"
+        #   ② 右上角弹窗："You've hit your limit for Claude messages. Limits will reset at X AM..."
+        # 命中任一即短路返回，避免 Phase 1 max_wait_first 50s 干等再判 "响应未生成"
+        if _is_cd:
+            try:
+                cd_limit_msg = await page.evaluate("""
+                    () => {
+                        const body = document.body ? (document.body.innerText || '') : '';
+                        const kws = ['out of free messages', 'hit your limit for Claude messages', 'Limits will reset'];
+                        const hitKw = kws.find(k => body.includes(k));
+                        if (!hitKw) return null;
+                        const lines = body.split('\\n').map(s => s.trim()).filter(Boolean);
+                        const hit = lines.find(s => kws.some(k => s.includes(k)));
+                        return hit || 'Claude message limit reached';
+                    }
+                """)
+                if cd_limit_msg:
+                    elapsed = time.time() - start_time
+                    eprint(f"[CD-RATE-LIMIT] 检测到限流弹窗（{elapsed:.1f}s 短路返回）: {cd_limit_msg[:120]}")
+                    return True, f"[RATE_LIMITED] {cd_limit_msg}", current_length
+            except Exception:
+                pass
+
         current_length = await get_response_length()
         if current_length is None:
             continue
@@ -1278,10 +1265,10 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         baseline_length = current_length
                         break
                 elif _is_km and 'km_segment' in initial_item_counts:
-                    current_items = await page.evaluate("""() => document.querySelectorAll('[class*="segment-assistant"]').length""")
+                    current_items = await page.evaluate("""() => document.querySelectorAll('[class*="chat-content-item-assistant"]').length""")
                     if current_items > initial_item_counts['km_segment']:
                         first_change = True
-                        print(f"  [首次变化] 检测到新 segment-assistant 出现 ({initial_item_counts['km_segment']} -> {current_items})")
+                        print(f"  [首次变化] 检测到新 chat-content-item-assistant 出现 ({initial_item_counts['km_segment']} -> {current_items})", file=sys.stderr, flush=True)
                         prev_length = current_length
                         baseline_length = current_length
                         break
@@ -1395,6 +1382,11 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
     _ds_stable_upgraded = False
     last_log_time = time.time()
     last_meaningful_change_time = time.time()  # 最近一次实质增长（>=MIN_NEW_CONTENT）的时间
+    _gm_empty_retries = 0  # C129: GM/DB/KM "is_generating=False 但内容为空"重试计数上限
+    _gpt_done_ticks = 0  # GPT 正向 done 信号连续命中计数（stop→send testid 转换）
+    _cd_done_ticks = 0  # CD 正向 done 信号连续命中计数（data-is-streaming true→false）
+    _ds_done_ticks = 0  # DS 正向 done 信号连续命中计数（iconBtnM +5 bump）
+    _km_done_ticks = 0  # KM 正向 done 信号连续命中计数（stopBtn 消失 + chat-content-item-assistant 计数 +1）
     # GM 虚拟滚动：独立于日志间隔，每 3s 滚动 shadow DOM 容器以触发虚拟渲染
     last_gm_scroll_time = time.time()
     # GM/DB 批量 DOM 提交：生成信号进入 Phase 2 时内容尚未写入 DOM，使用长噪音窗口等待内容出现
@@ -1413,6 +1405,191 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
             print(f"  ⏰ 监测超时 ({timeout}秒)")
             current_content = await get_page_content(page)
             return False, current_content, current_length
+
+        # C129: GM 正向 done 标志早退（CDP 双态 probe 实测，probe_gm_done_timeline.py）
+        # 完成瞬间多个标志一次性翻转：stopBtnVis True→False, thinkingVis 1→0,
+        # copyInLastMR 1→2（markdown copy 按钮仅在完成才出现），thumbs 对 last MR +2
+        # 要求：① 新 MR 已提交（mrCount > initial）② stop/thinking 都已消失
+        # ③ last MR 内 copy 按钮≥2（done 专属的双按钮）
+        # 命中即立即返回，绕过 30s/120s 噪音窗口
+        if _is_gm and 'gm_response' in initial_item_counts:
+            try:
+                gm_done_sig = await page.evaluate(f"""
+                    () => {{
+                        const initialMR = {initial_item_counts['gm_response']};
+                        const mrAll = document.querySelectorAll('model-response');
+                        if (mrAll.length <= initialMR) return null;
+                        const stopBtn = document.querySelector('button[aria-label*="Stop"], button[aria-label*="stop"], button[aria-label*="停止"]');
+                        if (stopBtn && stopBtn.getBoundingClientRect().height > 0) return null;
+                        const thinkVis = [...document.querySelectorAll('[class*="thinking"], [class*="generating"], mat-progress-bar')]
+                            .some(el => {{ const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }});
+                        if (thinkVis) return null;
+                        const last = mrAll[mrAll.length - 1];
+                        const host = last.shadowRoot || last;
+                        const copyCount = host.querySelectorAll('button[aria-label*="Copy" i], button[aria-label*="复制"]').length;
+                        // 同时捞一下文本长度用于兜底判定
+                        function getShadowText(el) {{
+                            let t = el.innerText || el.textContent || '';
+                            if (el.shadowRoot) {{
+                                el.shadowRoot.querySelectorAll('*').forEach(c => {{ t += c.textContent || ''; }});
+                            }}
+                            return t;
+                        }}
+                        const textLen = getShadowText(last).length;
+                        if (copyCount >= 2 && textLen >= 50) return 'gm_done_copy2';
+                        return null;
+                    }}
+                """)
+                if gm_done_sig:
+                    current_content = await get_page_content(page)
+                    if current_content and len(current_content.strip()) > 50:
+                        eprint(f"[性能] GM 正向 done 命中({gm_done_sig})，耗时 {elapsed:.1f}s，立即返回")
+                        print(f"  [GM done] 正向完成标志命中({gm_done_sig})，内容 {len(current_content)} 字符，立即返回")
+                        return True, current_content, current_length
+            except Exception:
+                pass
+
+        # GPT 正向 done 早退（CDP 双态 probe 实测，probe_gpt_done_timeline.py）
+        # 完成瞬间 stop-button testid → send-button testid，thumbBtns 对当前 turn +2
+        # 要求：① send-button 出现且 stop-button 消失；② 当前 assistant 容器文本长度 >= 50
+        # 连续 2 tick (~0.6s) 满足即早退，绕过 stable_required=8 的 2.4s 窗口
+        if _is_gpt:
+            try:
+                gpt_done_sig = await page.evaluate("""
+                    () => {
+                        const sendBtn = document.querySelector('button[data-testid="send-button"]');
+                        const stopBtn = document.querySelector('button[data-testid="stop-button"]');
+                        if (!sendBtn) return null;
+                        if (stopBtn) {
+                            const r = stopBtn.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) return null;
+                        }
+                        const assistants = document.querySelectorAll('[data-message-author-role="assistant"]');
+                        if (!assistants.length) return null;
+                        const last = assistants[assistants.length - 1];
+                        const textLen = (last.innerText || '').length;
+                        if (textLen < 50) return null;
+                        return 'gpt_send_btn_restored';
+                    }
+                """)
+                if gpt_done_sig:
+                    _gpt_done_ticks += 1
+                else:
+                    _gpt_done_ticks = 0
+                if _gpt_done_ticks >= 2:
+                    current_content = await get_page_content(page)
+                    if current_content and len(current_content.strip()) > 50:
+                        eprint(f"[性能] GPT 正向 done 命中({gpt_done_sig})，耗时 {elapsed:.1f}s，立即返回")
+                        print(f"  [GPT done] send-button 出现+stop-button 消失，内容 {len(current_content)} 字符，立即返回")
+                        return True, current_content, current_length
+            except Exception:
+                pass
+
+        # CD 正向 done 早退（CDP 双态 probe 实测，probe_cd_done_timeline.py）
+        # 完成瞬间 [data-is-streaming] 属性 true→false，同步 stop-button 消失、regenBtns 0→2、copyBtns +1
+        # 要求：① 不存在 data-is-streaming="true"；② 至少有一个 data-is-streaming="false" 容器
+        # ③ 最末容器文本长度 >= 50
+        # 连续 2 tick (~0.6s) 满足即早退，绕过 stable_required=8 的 2.4s 噪音窗口
+        if _is_cd:
+            try:
+                cd_done_sig = await page.evaluate("""
+                    () => {
+                        const streamingTrue = document.querySelectorAll('[data-is-streaming="true"]').length;
+                        if (streamingTrue > 0) return null;
+                        const falseList = document.querySelectorAll('[data-is-streaming="false"]');
+                        if (!falseList.length) return null;
+                        const last = falseList[falseList.length - 1];
+                        const textLen = (last.innerText || '').length;
+                        if (textLen < 50) return null;
+                        return 'cd_streaming_false';
+                    }
+                """)
+                if cd_done_sig:
+                    _cd_done_ticks += 1
+                else:
+                    _cd_done_ticks = 0
+                if _cd_done_ticks >= 2:
+                    current_content = await get_page_content(page)
+                    if current_content and len(current_content.strip()) > 50:
+                        eprint(f"[性能] CD 正向 done 命中({cd_done_sig})，耗时 {elapsed:.1f}s，立即返回")
+                        print(f"  [CD done] data-is-streaming false 且文本稳定，内容 {len(current_content)} 字符，立即返回")
+                        return True, current_content, current_length
+            except Exception:
+                pass
+
+        # DS 正向 done 早退（CDP 双态 probe 实测，probe_ds_done_timeline.py）
+        # 完成瞬间 div.ds-icon-button--m 数量相对 generating 稳定值 +5（新消息 action bar 出现）
+        # 要求：① 当前 iconM >= initial + 3（保守留一点裕量应对可能的其他 action 按钮）
+        # ② 最末 assistant 消息文本长度 >= 50
+        # 连续 2 tick (~0.6s) 满足即早退
+        if _is_ds and 'ds_icon_m' in initial_item_counts:
+            try:
+                ds_done_sig = await page.evaluate(f"""
+                    () => {{
+                        const initial = {initial_item_counts['ds_icon_m']};
+                        const nowCount = document.querySelectorAll('div[class*="ds-icon-button--m"]').length;
+                        if (nowCount < initial + 3) return null;
+                        const assistants = document.querySelectorAll('[class*="ds-assistant-message-main-content"]');
+                        if (!assistants.length) return null;
+                        const last = assistants[assistants.length - 1];
+                        const textLen = (last.innerText || '').length;
+                        if (textLen < 50) return null;
+                        return 'ds_actionbar_appeared';
+                    }}
+                """)
+                if ds_done_sig:
+                    _ds_done_ticks += 1
+                else:
+                    _ds_done_ticks = 0
+                if _ds_done_ticks >= 2:
+                    current_content = await get_page_content(page)
+                    if current_content and len(current_content.strip()) > 50:
+                        eprint(f"[性能] DS 正向 done 命中({ds_done_sig})，耗时 {elapsed:.1f}s，立即返回")
+                        print(f"  [DS done] ds-icon-button--m 增量 >=3（新消息 action bar 出现），内容 {len(current_content)} 字符，立即返回")
+                        return True, current_content, current_length
+            except Exception:
+                pass
+
+        # KM 正向 done 早退（CDP live probe 实测，probe_km_done_timeline.py）
+        # 完成瞬间 stopBtn 从 1→0（停止按钮消失），chat-content-item-assistant 计数比基线 +1
+        # 要求：① chat-content-item-assistant 计数 > 基线（新消息已提交）
+        # ② stopBtn 不可见（生成已结束）
+        # ③ 最末 chat-content-item-assistant 文本长度 >= 50（防止空消息误判）
+        # 连续 2 tick (~0.6s) 满足即早退，避免以上一轮残留内容当作 done
+        if _is_km and 'km_segment' in initial_item_counts:
+            try:
+                km_done_sig = await page.evaluate(f"""
+                    () => {{
+                        const initial = {initial_item_counts['km_segment']};
+                        const items = document.querySelectorAll('[class*="chat-content-item-assistant"]');
+                        if (items.length <= initial) return null;
+                        const stopBtns = [...document.querySelectorAll('button, [role="button"], [class*="button"]')].filter(el => {{
+                            const r = el.getBoundingClientRect();
+                            if (r.width < 8 || r.height < 8) return false;
+                            const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+                            const txt = (el.innerText || '').trim();
+                            const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+                            return /stop|abort|停止|中断/i.test(aria + ' ' + txt + ' ' + cls);
+                        }});
+                        if (stopBtns.length > 0) return null;
+                        const last = items[items.length - 1];
+                        const textLen = (last.innerText || '').length;
+                        if (textLen < 50) return null;
+                        return 'km_stop_btn_gone';
+                    }}
+                """)
+                if km_done_sig:
+                    _km_done_ticks += 1
+                else:
+                    _km_done_ticks = 0
+                if _km_done_ticks >= 2:
+                    current_content = await get_page_content(page)
+                    if current_content and len(current_content.strip()) > 50:
+                        eprint(f"[性能] KM 正向 done 命中({km_done_sig})，耗时 {elapsed:.1f}s，立即返回")
+                        print(f"  [KM done] stopBtn 消失 + 新 chat-content-item-assistant，内容 {len(current_content)} 字符，立即返回", file=sys.stderr, flush=True)
+                        return True, current_content, current_length
+            except Exception:
+                pass
 
         # Cycle 49: DS 内容长度自适应 — 短prompt(ai_intro/black_hole)用1.2s窗口快速退出，
         # 长内容>=2000chars自动升级2.4s窗口，桥接分段输出间隙
@@ -1438,7 +1615,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                                 c.scrollTop = c.scrollHeight;
                         });
                         // 2. 滚动 model-response shadow DOM
-                        const lastTurn = document.querySelector('model-response:last-of-type');
+                        // C131: :last-of-type 在独立父容器结构下返回 MR#0 (最老), 改用 querySelectorAll + length-1
+                        const _mrAll = document.querySelectorAll('model-response');
+                        const lastTurn = _mrAll.length > 0 ? _mrAll[_mrAll.length - 1] : null;
                         if (lastTurn && lastTurn.shadowRoot) {
                             const scrollables = lastTurn.shadowRoot.querySelectorAll(
                                 '[class*="scroll"],[style*="overflow"]:not(html):not(body)');
@@ -1448,7 +1627,9 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                             });
                         }
                         // 3. 滚动 chat-turn-container shadow DOM
-                        const chatTurns = document.querySelectorAll('chat-turn-container:last-of-type');
+                        // C131: 同样去 :last-of-type, 取最末 container
+                        const _ctAll = document.querySelectorAll('chat-turn-container');
+                        const chatTurns = _ctAll.length > 0 ? [_ctAll[_ctAll.length - 1]] : [];
                         chatTurns.forEach(turn => {
                             if (turn.shadowRoot) {
                                 const ss = turn.shadowRoot.querySelectorAll(
@@ -1560,7 +1741,13 @@ async def wait_for_page_stable_streaming(page, timeout=300, check_interval=0.3, 
                         if current_content and len(current_content.strip()) > 50:
                             print(f"  [等待新内容] ⚠️ is_generating() 已返回 False，生成已完成，提前退出")
                             return True, current_content, current_length
-                        print(f"  [等待新内容] is_generating()=False 但内容为空，继续等待 DOM 渲染...")
+                        # C129: 原实现 reset last_meaningful_change_time 到 60s 前 → 永远达不到噪音稳定
+                        # → 卡 480s 超时。改为有限重试（3 次≈90s）后 give up 返回空
+                        _gm_empty_retries += 1
+                        print(f"  [等待新内容] is_generating()=False 但内容为空，继续等待 DOM 渲染... (重试 {_gm_empty_retries}/3)")
+                        if _gm_empty_retries >= 3:
+                            print(f"  [等待新内容] ❌ 已重试 3 次仍无内容写入，判定为提交失败/平台拒绝，返回空内容")
+                            return False, current_content or "", current_length
                         last_meaningful_change_time = time.time() - (NOISE_STABLE_SECS - 60)
 
                 if no_change_count == 0:
@@ -5287,8 +5474,51 @@ class KimiHandler(BaseHandler):
             iprint(f"  [方式C] JS扫描失败: {e}")
         iprint(f"  [性能] 方式C耗时: {(time.time()-_find_start)*1000:.0f}ms（未命中）")
 
+        # ===== 方式D: 等待-重试（action bar 渲染延迟补偿）=====
+        # Probe 证实 DOM selector 正确、约束范围正确，失败源于 Kimi 响应完成后 action bar 需短暂时间才渲染。
+        # 单次扫描可能抓在渲染间隙里，加 3s 轮询兜底。
+        iprint("  [方式D] 启用等待-重试（action bar 渲染延迟补偿）...")
+        _retry_start = time.time()
+        retry_x_min = ki_x_min if ki_x_min is not None else 0
+        retry_x_max = ki_x_max if ki_x_max is not None else 9999
+        retry_y_min = ki_y_min if ki_y_min is not None else 0
+        retry_y_max = ki_y_max if ki_y_max is not None else 99999
+        for attempt in range(8):  # 8 × 400ms = 3.2s 上限
+            await asyncio.sleep(0.4)
+            try:
+                btn_handle = await self.page.evaluate_handle(f"""() => {{
+                    // 优先使用 chat-content-item-assistant（更稳定，不会被 actions-content 误命中）
+                    const items = document.querySelectorAll('[class*="chat-content-item-assistant"]');
+                    const last = items.length ? items[items.length - 1]
+                                 : (() => {{
+                                     const sa = document.querySelectorAll('[class*="segment-assistant"]:not([class*="actions"])');
+                                     return sa.length ? sa[sa.length - 1] : null;
+                                 }})();
+                    if (!last) return null;
+                    const svgs = last.querySelectorAll('svg[name="Copy"]');
+                    for (const svg of svgs) {{
+                        const rect = svg.getBoundingClientRect();
+                        if (rect.width === 0) continue;
+                        const cx = rect.left + rect.width / 2;
+                        const cy = rect.top + rect.height / 2;
+                        if (cx >= {retry_x_min} && cx <= {retry_x_max} && cy >= {retry_y_min} && cy <= {retry_y_max}) {{
+                            return svg.closest('[class*="icon-button"]') || svg;
+                        }}
+                    }}
+                    return null;
+                }}""")
+                if btn_handle:
+                    btn = btn_handle.as_element()
+                    if btn:
+                        box = await btn.bounding_box()
+                        if box:
+                            iprint(f"  [OK] 方式D 命中（第{attempt+1}次轮询）: X={box['x']:.0f}, Y={box['y']:.0f}")
+                            iprint(f"  [性能] 方式D耗时: {(time.time()-_retry_start)*1000:.0f}ms（总 {(time.time()-_find_start)*1000:.0f}ms）")
+                            return btn
+            except Exception as e:
+                iprint(f"  [方式D] 第{attempt+1}次轮询失败: {e}")
+        iprint(f"  [性能] 方式D耗时: {(time.time()-_retry_start)*1000:.0f}ms（未命中，总 {(time.time()-_find_start)*1000:.0f}ms）")
 
-        await self._save_debug_screenshot("copy_button_failed")
         return None
 
 
@@ -5484,9 +5714,15 @@ class QianwenHandler(BaseHandler):
         # 保存当前 prompt，用于后续排除用户消息容器
         self._current_prompt = text
 
+        _qw_t0 = time.time()
+        def _qwp(tag):
+            eprint(f"[QW-PROBE] {tag}: +{(time.time()-_qw_t0)*1000:.0f}ms")
+        _qwp("fill_input_enter")
+
         try:
             # Use clipboard to paste (needed for QW attachment detection)
             clipboard_ok = ClipboardLock.copy_with_lock(text)
+            _qwp("clip_copied")
             if not clipboard_ok:
                 iprint(f"  [千问] 剪贴板锁获取失败，尝试直接复制")
                 try:
@@ -5502,23 +5738,29 @@ class QianwenHandler(BaseHandler):
                     iprint(f"  [千问] 键盘回退也失败")
                     return False
             await input_element.click()
-            await asyncio.sleep(0.3)
+            _qwp("click_done")
+            # C129: 0.3s → 0.05s（click 焦点同步，50ms 给 React 响应足够）
+            await asyncio.sleep(0.05)
             # 全选清空后粘贴
             await self.page.keyboard.press("Control+a")
-            await asyncio.sleep(0.1)
+            # C129: 删除 Ctrl+A 与 Ctrl+V 之间的 0.1s（键盘事件队列同步，无需等）
             await self.page.keyboard.press("Control+v")
+            _qwp("paste_done")
             # Cycle 23: 按文本长度动态调整等待时间
+            # C129: 短文本 0.5s → 0.15s（粘贴-验证轮询的最小可行值）
             _txt_len = len(text.strip())
             if _txt_len > 1000:
                 _qw_sleep = 1.5   # 长文本（有附件转换风险），保持原等待时间
             elif _txt_len > 500:
-                _qw_sleep = 0.8   # 中等文本
+                _qw_sleep = 0.5   # 中等文本（C129: 0.8→0.5）
             else:
-                _qw_sleep = 0.5   # 短文本，快速粘贴即可
+                _qw_sleep = 0.15  # 短文本，快速粘贴即可（C129: 0.5→0.15）
             await asyncio.sleep(_qw_sleep)
+            _qwp(f"post_paste_sleep({_qw_sleep}s)")
 
             # 验证内容：检测千问是否将粘贴内容转换为附件
             current = await self.get_input_value(input_element)
+            _qwp(f"verify_len={len(current.strip()) if current else 0}")
             current_stripped = (current or "").strip()
             text_stripped = text.strip()
 
@@ -6288,9 +6530,11 @@ async def fill_and_submit(page, handler, input_element, form_data):
     # Cycle 28: GPT 跳过预等待 — chatgpt.com 的 [class*="generating"] 等指示器
     # 在流式完成后残留在 DOM 中，stale_count 需 3×2s=6s 才能跳过。
     # GPT 流式检测 (stable_required=8=2.4s) 已足够可靠，无需额外预等待。
+    # C128: GM/QW 同样问题 — warm start pre_submit 稳定命中 6s stale wait（实测 evidence）
+    # 流式完成检测已足够可靠，跳过预等待直接让各 handler 的 detection 统一兜底
     _skip_pre_submit = (
         hasattr(handler, 'platform_name')
-        and handler.platform_name in ('ChatGPT', 'Kimi',)
+        and handler.platform_name in ('ChatGPT', 'Kimi', 'Gemini', '千问',)
     )
     MAX_PRE_SUBMIT_WAIT = 30  # 最多等待30秒
     pre_wait_start = time.time()
@@ -6421,21 +6665,22 @@ async def fill_and_submit(page, handler, input_element, form_data):
                 except Exception as js_click_err:
                     iprint(f"  [点击] JS 点击也失败: {js_click_err}")
 
-        await asyncio.sleep(0.5)
-        
+        # C129: 删除 0.5s 填前等待（输入框定位已就绪，无需再等）
         iprint(f"  开始输入 ({len(value_str)} 字符)...")
-        
+
         fill_success = await handler.fill_input(input_element, value_str)
         if not fill_success:
             raise Exception("填写失败")
-        
+
         filled_value = await handler.get_input_value(input_element)
         if filled_value:
             iprint(f"  [OK] 填写完成，长度: {len(filled_value)} 字符")
         else:
             iprint(f"  [WARN] 填写完成，但无法验证")
 
-        await asyncio.sleep(0.5)
+        # C129: 0.5s → 0.3s（用户消息气泡需缓冲渲染，避免 first_change 误判；
+        # 实测 0.1s 致 GPT first_change 抓到用户气泡而非 AI 响应）
+        await asyncio.sleep(0.3)
 
         # 提交前确保焦点在输入框（fill_input 结束后的 sleep 期间页面事件可能导致失焦）
         try:
@@ -6459,30 +6704,11 @@ async def fill_and_submit(page, handler, input_element, form_data):
             iprint("  [OK] 已按回车提交")
 
         # ===== 关键：提交后立即滚动到页面底部 =====
-        # 后台窗口不会自动滚动，需要强制滚动确保能看到最新响应
+        # C129: 滚动 JS 简化为单行 window.scrollTo —— 响应阶段还会再次触发滚动，
+        # 提交后无需扫 9 个 selector
         iprint("  [滚动] 提交后滚动到页面底部...")
         try:
-            # 合并滚动：主窗口+可滚动容器一次调用
-            await page.evaluate("""
-                () => {
-                    window.scrollTo(0, document.body.scrollHeight);
-                    const selectors = [
-                        '[class*="scroll"]', '[class*="chat"]', '[class*="message"]',
-                        '[class*="conversation"]', '[class*="thread"]', '[class*="content"]',
-                        '[class*="react-scroll"]', 'main', 'article', 'section'
-                    ];
-                    selectors.forEach(sel => {
-                        try {
-                            document.querySelectorAll(sel).forEach(el => {
-                                if (el.scrollHeight > el.clientHeight) {
-                                    el.scrollTop = el.scrollHeight;
-                                }
-                            });
-                        } catch(e) {}
-                    });
-                }
-            """)
-            await asyncio.sleep(0.1)
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
             iprint("  [滚动] 提交后滚动完成")
         except Exception as e:
             iprint(f"  [滚动] 提交后滚动失败（忽略）: {e}")
@@ -6712,25 +6938,26 @@ async def _click_copy_attempt(page, copy_button, exclude_content: str = None):
             iprint("  [回退] 剪贴板为空，尝试从DOM提取内容...")
             try:
                 dom_selectors = [
+                    # C131: 去除 :last-of-type（独立父容器下会返回最老元素），改用 page.locator(sel).last
                     # Gemini 专用自定义标签/选择器
-                    'model-response:last-of-type',
-                    'chat-turn-container:last-of-type',
-                    'message-content:last-of-type',
-                    'div[data-turn-id]:last-of-type',
+                    'model-response',
+                    'chat-turn-container',
+                    'message-content',
+                    'div[data-turn-id]',
                     # ChatGPT / 通用选择器
-                    '[data-message-author-role="assistant"]:last-of-type',
-                    '[class*="response"]:last-of-type',
-                    '[class*="message-content"]:last-of-type',
-                    '[data-turn-response]:last-of-type',
-                    'article:last-of-type',
-                    '[class*="markdown-body"]:last-of-type',
-                    '[class*="prose"]:last-of-type',
-                    '[class*="chat-message"]:last-of-type',
-                    '[class*="answer-content"]:last-of-type',
+                    '[data-message-author-role="assistant"]',
+                    '[class*="response"]',
+                    '[class*="message-content"]',
+                    '[data-turn-response]',
+                    'article',
+                    '[class*="markdown-body"]',
+                    '[class*="prose"]',
+                    '[class*="chat-message"]',
+                    '[class*="answer-content"]',
                 ]
                 for sel in dom_selectors:
                     try:
-                        elem = page.locator(sel)
+                        elem = page.locator(sel).last
                         if await elem.is_visible(timeout=300):
                             text = await elem.inner_text()
                             if text and len(text.strip()) > 10:
@@ -8629,6 +8856,49 @@ class ChatGPTHandler(BaseHandler):
             except Exception as e:
                 iprint(f"  [警告] 获取输入框位置失败: {e}")
 
+        if input_box:
+            gpt_x_min = input_box['x'] - 50
+            gpt_x_max = input_box['x'] + 300
+            gpt_y_min = (min_y + 50) if min_y is not None else 0
+            gpt_y_max = input_box['y'] - 5
+
+        # ===== 步骤0：精确 aria-label / data-testid 直查（Probe 实测 done 后立即出现，<100ms）=====
+        # probe_gpt_done_timeline.py 确认：done 瞬间 button[aria-label="复制回复"] 和
+        # button[data-testid="copy-turn-action-button"] 立即挂载在 last assistant 容器内
+        # 放在历史坐标和滚动之前，避免 regression log 中发生的"滚动 2 次耗 2000ms 后才命中"路径
+        fast_selectors = [
+            'button[data-testid="copy-turn-action-button"]',
+            'button[aria-label="复制回复"]',
+            'button[aria-label="复制消息"]',
+        ]
+        for selector in fast_selectors:
+            try:
+                btns = await self.page.locator(selector).all()
+                if not btns:
+                    continue
+                candidates = []
+                for btn in btns:
+                    try:
+                        box = await btn.bounding_box()
+                        if not box:
+                            continue
+                        cx = box['x'] + box['width'] / 2
+                        cy = box['y'] + box['height'] / 2
+                        if input_box and not (gpt_x_min <= cx <= gpt_x_max and gpt_y_min <= cy <= gpt_y_max):
+                            continue
+                        candidates.append({'btn': btn, 'cx': cx, 'cy': cy})
+                    except Exception:
+                        continue
+                if candidates:
+                    candidates.sort(key=lambda b: (-b['cy'], b['cx']))
+                    best = candidates[0]
+                    iprint(f"  [步骤0-快速] ✅ 命中({selector}): Y={best['cy']:.0f}, X={best['cx']:.0f}")
+                    self.copy_finder.history.save(best['cx'], best['cy'], {'source': 'gpt_fast'})
+                    iprint(f"  [性能] 复制按钮查找耗时: {(time.time()-_find_start)*1000:.0f}ms")
+                    return best['btn']
+            except Exception:
+                continue
+
         # ===== 步骤1：历史坐标（O(1)，第二次起命中）=====
         try:
             best_coord = self.copy_finder.history.get_best_coord()
@@ -8990,6 +9260,25 @@ class GeminiHandler(BaseHandler):
                 vis = await btn.is_visible(timeout=300)
                 _smp(f"sel{idx}_vis={vis}")
                 if vis:
+                    # 诊断：点之前抓按钮属性，防点到 Stop 按钮（#18 偶发 bug）
+                    try:
+                        btn_info = await btn.evaluate("""el => ({
+                            aria: el.getAttribute('aria-label'),
+                            disabled: el.hasAttribute('disabled'),
+                            ariaDisabled: el.getAttribute('aria-disabled'),
+                            cls: (typeof el.className === 'string' ? el.className : '').slice(0, 80),
+                            testid: el.getAttribute('data-testid'),
+                            matTooltip: el.getAttribute('mattooltip') || el.getAttribute('matTooltip'),
+                        })""")
+                        print(f"[GM-DIAG] sel{idx} about-to-click: {btn_info}", file=sys.stderr, flush=True)
+                        # 防御：aria-label 包含 Stop/停止 则拒点
+                        aria = (btn_info.get('aria') or '').lower()
+                        if 'stop' in aria or '停止' in aria or '中断' in aria:
+                            print(f"[GM-DIAG] sel{idx} REJECTED (aria={btn_info.get('aria')!r}) — 疑似 Stop 按钮，跳过", file=sys.stderr, flush=True)
+                            _smp(f"sel{idx}_rejected_stop")
+                            continue
+                    except Exception as _e:
+                        print(f"[GM-DIAG] sel{idx} info eval err: {_e}", file=sys.stderr, flush=True)
                     await btn.click(timeout=2000)
                     _smp(f"sel{idx}_clicked")
                     iprint(f"  [Gemini] 已点击发送按钮: {selector}")
@@ -9545,12 +9834,13 @@ class GeminiHandler(BaseHandler):
         # ===== 回退：从 Gemini 响应容器直接提取文本 =====
         try:
             gm_dom_selectors = [
-                'model-response:last-of-type',
-                'chat-turn-container:last-of-type',
-                'div[data-turn-id]:last-of-type',
-                'message-content:last-of-type',
-                '[class*="response"]:last-of-type',
-                'article:last-of-type',
+                # C131: 去除 :last-of-type（独立父容器下会返回最老元素），下方已使用 page.locator(sel).last
+                'model-response',
+                'chat-turn-container',
+                'div[data-turn-id]',
+                'message-content',
+                '[class*="response"]',
+                'article',
             ]
             for sel in gm_dom_selectors:
                 try:

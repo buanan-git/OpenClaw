@@ -21,17 +21,12 @@ from pathlib import Path
 from typing import Dict, Callable, Optional
 
 # 模块导入：
-# - 开发环境: 优先从 libs/tokenless/ 加载
-# - PyInstaller frozen: 共享库已打入 _internal/scripts/，由 main.py 配好 sys.path
-if not getattr(sys, 'frozen', False):
-    _libs_tokenless = Path(__file__).parent.parent.parent / "libs" / "tokenless"
-    if _libs_tokenless.exists():
-        sys.path.insert(0, str(_libs_tokenless))
+# - 开发环境: pip install -e JobsOfAndy/libs/
+# - PyInstaller frozen: libs 由 pip 包自动包含
+from libs import llmapi_v10
+from libs import config_loader
 
-from llmapi_v10 import UnifiedAPIClient
-from config_loader import ConfigLoader
-
-config = ConfigLoader("multi_search")
+config = config_loader.ConfigLoader("multi_search")
 
 # Web 平台列表（type=web）
 WEB_PLATFORMS = {"DS", "DB", "KM", "QW", "GPT", "GM", "CD"}
@@ -111,7 +106,7 @@ async def call_api_platform(platform: str, prompt: str, on_result: Callable):
     start_ts = time.time()
     on_result(platform, {"status": "running", "content": None, "error": None, "started_at": start_ts})
     try:
-        async with UnifiedAPIClient(platform) as client:
+        async with llmapi_v10.UnifiedAPIClient(platform) as client:
             content = await client.call_api([{"role": "user", "content": prompt}])
         elapsed = round(time.time() - start_ts, 1)
         finished_at = time.time()
@@ -170,31 +165,43 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
     # 确保 chrome_data 目录存在（不存在时 Chrome 静默失败不绑端口）
     os.makedirs(data_dir, exist_ok=True)
 
-    # 判断是否需要刷新页面：
+    # Plan B 判断是否需要刷新页面：
     #   1. 用户手动重试（force_refresh=True）→ 刷新
     #   2. 首次搜索（状态文件无 last_search_time）→ 刷新
-    #   3. 距上次搜索超过 60 分钟 → 刷新
-    #   否则 → 不刷新（保留对话上下文）
-    REFRESH_INTERVAL = 3600  # 60 分钟
-    need_refresh = force_refresh  # 强制刷新优先
+    #   3. 距上次搜索超过 60 分钟（硬上限保底）→ 刷新
+    #   4. user_msg_count ≥ 5 且 idle ≥ 12 分钟（Plan B 核心）→ 刷新
+    #   否则 → 不刷新（保留对话上下文，避免连续追问被打断）
+    REFRESH_INTERVAL = 3600           # 60 分钟硬上限
+    PLAN_B_COUNT = 5                  # 累积 5 条用户消息
+    PLAN_B_IDLE = 720                 # 12 分钟空闲窗口
+    need_refresh = force_refresh      # 强制刷新优先
+    refresh_reason = "用户手动重试" if force_refresh else None
     if not need_refresh:
         try:
+            state_data = {}
             if os.path.exists(state_file):
                 with open(state_file, "r", encoding="utf-8") as f:
                     state_data = json.load(f)
-                last_search_time = state_data.get("last_search_time", 0)
-                if last_search_time and (time.time() - last_search_time) < REFRESH_INTERVAL:
-                    need_refresh = False
-                    print(f"[{platform}] 距上次搜索 {int(time.time() - last_search_time)}s，无需刷新页面")
-                else:
-                    need_refresh = True
-            else:
+            last_search_time = state_data.get("last_search_time", 0)
+            user_msg_count = state_data.get("user_msg_count", 0)
+            idle_secs = (time.time() - last_search_time) if last_search_time else 0
+            if not last_search_time:
                 need_refresh = True
-        except Exception:
+                refresh_reason = "首次搜索"
+            elif idle_secs >= REFRESH_INTERVAL:
+                need_refresh = True
+                refresh_reason = f"距上次 {int(idle_secs)}s ≥ 60min（硬上限保底）"
+            elif user_msg_count >= PLAN_B_COUNT and idle_secs >= PLAN_B_IDLE:
+                need_refresh = True
+                refresh_reason = f"累积 {user_msg_count} 条且停顿 {int(idle_secs)}s（Plan B: N≥{PLAN_B_COUNT} 且 idle≥12min）"
+            else:
+                need_refresh = False
+                print(f"[{platform}] 保持会话：距上次 {int(idle_secs)}s，累积 {user_msg_count} 条")
+        except Exception as e:
             need_refresh = True
-    if need_refresh:
-        reason = "用户手动重试" if force_refresh else "首次搜索或间隔超过60分钟"
-        print(f"[{platform}] {reason}，将刷新页面")
+            refresh_reason = f"状态文件读取异常（{type(e).__name__}），安全起见刷新"
+    if need_refresh and refresh_reason:
+        print(f"[{platform}] {refresh_reason}，将刷新页面")
 
     # 设置环境变量，让 llmchat_final 使用平台专属路径
     env_backup = {}
@@ -269,17 +276,23 @@ async def call_web_platform(platform: str, prompt: str, on_result: Callable,
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        # 更新 last_search_time（无论成功/失败都记录，供下次判断）
+        # 更新 last_search_time 与 user_msg_count（无论成功/失败都记录，供下次判断）
+        # - need_refresh=True：本次开启了新会话，计数重置为 1（本次就是第 1 条）
+        # - need_refresh=False：复用会话，计数 +1
         try:
             state_data = {}
             if os.path.exists(state_file):
                 with open(state_file, "r", encoding="utf-8") as f:
                     state_data = json.load(f)
             state_data["last_search_time"] = time.time()
+            if need_refresh:
+                state_data["user_msg_count"] = 1
+            else:
+                state_data["user_msg_count"] = state_data.get("user_msg_count", 0) + 1
             with open(state_file, "w", encoding="utf-8") as f:
                 json.dump(state_data, f, ensure_ascii=False, indent=2)
         except Exception as e:
-            print(f"[{platform}] 更新 last_search_time 失败: {e}")
+            print(f"[{platform}] 更新 state 文件失败: {e}")
 
 
 class _StderrCollector:
@@ -718,7 +731,7 @@ async def run_multi_search(prompt: str, platforms: list, on_result: Callable, se
 
     tasks = []
     stagger_idx = 0
-    STAGGER_INTERVAL = 2.0
+    STAGGER_INTERVAL = 0.5
 
     for p in platforms:
         p_type = get_platform_type(p)
@@ -802,7 +815,7 @@ async def aggregate_results(platform_results: Dict[str, dict],
     max_retries = 2
     for attempt in range(1, max_retries + 1):
         try:
-            async with UnifiedAPIClient(agg_platform) as client:
+            async with llmapi_v10.UnifiedAPIClient(agg_platform) as client:
                 # 临时覆盖 timeout 为聚合专用超时
                 client.timeout = agg_timeout
                 print(f"[聚合] 第{attempt}次调用，超时: {agg_timeout}秒")
@@ -841,7 +854,7 @@ async def generate_suggestions(aggregate_content: str, original_prompt: str,
     max_retries = 2
     for attempt in range(1, max_retries + 1):
         try:
-            async with UnifiedAPIClient(agg_platform) as client:
+            async with llmapi_v10.UnifiedAPIClient(agg_platform) as client:
                 result = await client.call_api([{"role": "user", "content": suggestion_prompt}])
             if not result:
                 print(f"[建议] 第{attempt}次调用返回空内容")

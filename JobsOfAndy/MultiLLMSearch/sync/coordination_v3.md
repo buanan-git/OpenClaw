@@ -602,8 +602,8 @@ cc4qa 在每次 `test_done` 事件中**必须**包含以下 **4 个分析模块*
 | check_signal.py | cc4dev | 读写 | 只读 | 架构基础设施 |
 | coordination_v3.md | 共享 | 读写 | 只读 | 架构文档 |
 | scheduled_tasks.json | 共享 | 读写（cron 管理） | 只读 | 由 cc4dev 管理 cron 生命周期 |
-| `.claude/memory/dev/*` | cc4dev | 读写 | 只读 | 各自 memory 各自管理 |
-| `.claude/memory/qa/*` | cc4qa | 只读 | 读写 | 各自 memory 各自管理 |
+| `_archive_20260513/memory/dev/*` | cc4dev | 读写 | 只读 | 已归档（原 `.claude/memory/dev/`） |
+| `_archive_20260513/memory/qa/*` | cc4qa | 只读 | 读写 | 已归档（原 `.claude/memory/qa/`） |
 | .claude/settings/dev.json | 各自 | 读写 | 读写 | 各自的 settings 各自管理 |
 | .claude/settings/qa.json | cc4qa | 只读 | 读写 | 同上 |
 | uat_web_mode_report.json | cc4qa | 只读 | 读写 | 测试报告由 qa 生成和管理 |
@@ -638,8 +638,8 @@ cc4qa 在每次 `test_done` 事件中**必须**包含以下 **4 个分析模块*
 | `MultiLLMSearch/sync/communication.log` | **保留** | 追加日志格式不变，内容更丰富 |
 | `MultiLLMSearch/sync/archive/v2.5/coordination_architecture.md` | 移入 archive | v3 方案完全替代 |
 | `MultiLLMSearch/sync/coordination_v3.md` | **新增** | 本文件，新架构文档 |
-| `.claude/memory/dev/*` | **保留** | dev 历史经验和上下文继续有效 |
-| `.claude/memory/qa/*` | **更新** | 重写 qa 角色定义，突出分析职责 |
+| `_archive_20260513/memory/dev/*` | **归档** | dev 旧记忆已归档，新记忆走 C 盘 auto-memory |
+| `_archive_20260513/memory/qa/*` | **归档** | qa 旧记忆已归档，新记忆走 C 盘 auto-memory |
 | `MultiLLMSearch/sync/mission.json` | **保留** | 任务定义不变 |
 
 ### 9.4 cron 任务变更
@@ -807,3 +807,54 @@ check_signal.py → TRIGGER cycle=N
 - 本规程是 token 交接的**强制前置条件**，不得跳过
 - 如果 AI 发现自己没有任务清单（TaskList 为空或过时），必须先创建再执行任何操作
 - 本规程更新须经用户确认
+
+---
+
+## 14. DOM 探查方法论（2026-05-12 用户强制规则）
+
+> 遇到网页元素定位问题时，必须用浏览器直接探查真实 DOM，而不是通过读静态代码来推断页面结构。
+
+### 14.1 为什么必须探查真实 DOM
+
+doubao.com 等平台使用 Tailwind 混淆类名（如 `action-btn-NhM0gh`）、虚拟列表、shadow DOM、Semi Design 等动态渲染技术。静态代码中的选择器（如 `[class*="answerItem"]`）可能看似合理但实际已失效。只有通过浏览器直接探查才能获得准确信息。
+
+### 14.2 操作步骤
+
+1. **确认 Chrome 已启动**: 通过 `--remote-debugging-port=9223` 参数启动的 Chrome（或已运行）
+2. **写 CDP 连接脚本**: 使用 Playwright `connect_over_cdp('http://localhost:9223')` 连接到已有浏览器
+3. **探查真实 DOM**: 在页面上执行 `page.evaluate()`，获取：
+   - 目标元素的选择器、标签、类名
+   - 元素的坐标和尺寸（`getBoundingClientRect()`）
+   - 属性（`aria-label`、`title`、`aria-describedby`、textContent）
+   - tooltip 内容（hover 触发后的文本）
+   - 虚拟列表的结构和滚动状态
+4. **基于真实数据修改代码**: 用探查结果替换失效的选择器/策略
+5. **验证修复效果**: 再执行一次 JS evaluate 确认新选择器能正确匹配到目标元素
+
+### 14.3 适用场景
+
+- 平台页面改版后选择器失效
+- 混淆类名（Tailwind、CSS Modules）
+- 虚拟列表（仅可见项在 DOM 中）
+- Shadow DOM 穿透
+- Tooltip/hover 触发的元素定位
+- 非标准元素（`<div>` 充当按钮，无 aria-label/title）
+
+### 14.4 CDP 连接验证脚本模板
+
+```python
+import asyncio
+from playwright.async_api import async_playwright
+
+async def main():
+    async with async_playwright() as p:
+        browser = await p.chromium.connect_over_cdp('http://localhost:9223')
+        page = browser.contexts[0].pages[0]
+        result = await page.evaluate("""() => {
+            // 在这里执行 JS 探查逻辑
+            return { /* 探查结果 */ };
+        }""")
+        print(result)
+
+asyncio.run(main())
+```

@@ -2,8 +2,8 @@
 Claude process viewer — list all claude.exe instances with current process and lock holder marked.
 
 Usage:
-  python .claude/sync/claude_ps.py       # summary
-  python .claude/sync/claude_ps.py -v    # verbose (show cmdline)
+  python MultiLLMSearch/sync/claude_ps.py       # summary
+  python MultiLLMSearch/sync/claude_ps.py -v    # verbose (show cmdline)
 """
 import os
 import json
