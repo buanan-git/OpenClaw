@@ -28,6 +28,7 @@ D:\OpenClaw/  ← 元仓库（OpenClaw-collab）
 ├── .gitignore
 ├── .github/
 │
+├── architecture_standard_v1.md ← ★ 仓库架构规范（本文档）
 ├── scripts/            ← 启动脚本/安装脚本集中存放
 ├── OpenclawBackup/     ← 备份（保持原位）
 │
@@ -63,6 +64,8 @@ D:\OpenClaw/
 │
 ├── .claude/                         ← Claude Code 项目级配置（settings.local.json）
 ├── .openclaw/                       ← OpenClaw workspace 标记（69B，无影响）
+│
+├── architecture_standard_v1.md      ★ ★ 仓库架构规范（本文档）
 │
 ├── scripts/                         ★ 启动/安装脚本集中存放
 │   ├── cc4dev.bat                   ← 启动 cc4dev（调用 cc4dev.ps1）
@@ -242,6 +245,8 @@ C:\Users\buanan\.claude\projects\D--OpenClaw\    ← Claude Code 自动记忆层
 
 D:\OpenClaw\                                    ← Git 元仓库（代码 + 配置入 Git）
 │
+├── architecture_standard_v1.md           ← ★ 仓库架构规范（本文件）
+│
 ├── scripts/                          ← 启动脚本（cc4dev.bat, cc4qa.bat 等）
 │
 ├── JobsOfAndy/                       ← ★ 实际工作目录
@@ -383,6 +388,8 @@ claude --settings ".claude/settings/qa.json"            # cc4qa
 | cc4dev | dev | 开发/分析/报告 | `settings/dev.json` | `instructions/dev.md` | `permissions/dev.json` | `memory/dev/` |
 | cc4dev2 | dev | 副开发实例 | `settings/dev2.json` | `instructions/dev.md` | `permissions/dev2.json` | `memory/dev/` |
 | cc4qa | qa | 测试/分析 | `settings/qa.json` | `instructions/qa.md` | `permissions/qa.json` | `memory/qa/` |
+
+> **与 coordination_v3.md 的关系**：本文档 §4/§7 定义多实例架构和角色设计规范（高层级），`MultiLLMSearch/sync/coordination_v3.md` 定义 cc4dev↔cc4qa 令牌状态机的具体协作流程（操作级）。两者不矛盾，前者为设计原则，后者为执行细则。
 
 ---
 
