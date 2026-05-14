@@ -1,4 +1,5 @@
 {
+  "extendedThinking": { "enabled": false },
   "env": {
     "CLAUDE_ROLE": "dev"
   },
