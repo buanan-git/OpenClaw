@@ -171,6 +171,9 @@ submitted_reports/
 *.o
 *.obj
 *.lib
+*.pkg
+*.dmg
+*.msi
 
 # 模型文件
 *.tflite
