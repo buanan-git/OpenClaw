@@ -151,9 +151,10 @@ responses/
 # 剪贴板内容
 clipboard_contents/
 
-# OpenClaw prompts 缓存
+# OpenClaw prompts 缓存（仅匹配 OpenClaw 自身的缓存目录，不要殃及业务项目的 prompts/）
 openclawprompts/
-prompts/
+/prompts/
+TokenLess/prompts/
 
 # 周报文件
 WeeklyReport/
