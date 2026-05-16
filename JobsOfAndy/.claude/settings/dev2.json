@@ -1,0 +1,39 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import sys; print\\(''Python:'', sys.version\\); import selenium; print\\(''selenium OK''\\); import requests; print\\(''requests OK''\\)\")",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)",
+      "Bash(cd:*)",
+      "Bash(timeout 3 python scripts/windows_test_agent.py)"
+    ]
+  },
+  "env": {
+    "CLAUDE_ROLE": "dev2"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/set_claude_title.sh 2>/dev/null || title Claude ${CLAUDE_ROLE:-unknown} Instance 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "command": "echo \"Claude Development Instance #2 (cc4dev2) - Parallel-isolated from cc4dev/cc4qa\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python .claude/sync/claude_ps.py 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
+  }
+}
