@@ -457,6 +457,46 @@ claude --settings ".claude/settings/qa.json"            # cc4qa
 - [x] 在 memory 中记录安全操作规范（`feedback_backup_before_rm.md`）
 - [ ] 更新 cc4dev/cc4qa 启动脚本中的路径引用（低优先级 — 核心路径正确，仅残留 cc4feishu 陈旧引用）
 
+### 5.4 阶段 4：元仓收尾（2026-05-16 完成）
+
+#### 5.4.1 元仓 GitHub 重命名
+- 元仓 GitHub 仓库名 `weeklyreport` → **`OpenClaw`**（与本地目录 `D:\OpenClaw` 对齐）
+- 当前权威 URL：`https://github.com/buanan-git/OpenClaw.git`
+- 旧 URL `https://github.com/buanan-git/weeklyreport.git` 由 GitHub 301 自动转发，但**所有引用应更新为新 URL**
+- 9 个 submodule 仓库（`OpenClaw-*`）**未受影响**，URL 保持不变
+
+#### 5.4.2 历史改写
+- 用 `git filter-repo` 从历史中彻底清除 73MB 的 macOS pkg 文件（`*.pkg` 误入仓库）
+- 新 HEAD：`af4221f`（filter-repo 后）
+- 旧 `main` 分支（`d19c726`，含 8 个孤立 commit、与 clean-main 无共同祖先）已备份到远端 `legacy/main-backup`，本地可丢弃
+- 默认分支重置为新 `main`（指向 `af4221f`）
+
+#### 5.4.3 .gitignore 铁律
+2026-05-16 prompts/ + config 双重隐身事故后确立（写入 `D:\OpenClaw\.gitignore` 头部）：
+
+1. **禁止裸通配**（如 `*.json`、`history/`、`prompts/`）—— 必须路径锚定到具体目录（如 `/prompts/`、`TokenLess/prompts/`）
+2. **业务配置永远入仓**；仅密钥单独 ignore，并以 `.template.json` 提供脱敏骨架
+3. **新增 ignore 前先跑** `git ls-files --others --ignored --exclude-standard`，审视规则会吞掉哪些文件，确认全部为 runtime / 构建产物再合入
+
+新增二进制 ignore：`*.pkg` / `*.dmg` / `*.msi`（防止安装包再次入仓）
+
+#### 5.4.4 其他实例（cc4dev / cc4qa / 其他机器）同步指引
+
+历史已被改写 + 远端默认分支变更 + 元仓 URL 变更，**其他实例必须执行硬同步**，否则 push 会冲突：
+
+```bash
+cd /d/OpenClaw
+git remote set-url origin https://github.com/buanan-git/OpenClaw.git
+git fetch -p
+git checkout main
+git reset --hard origin/main   # 必要：历史已改写，merge 会污染
+git submodule update --init --recursive
+```
+
+> ⚠️ 执行前请先 `git status` 确认无未提交改动；如有，先 `git stash` 或单独 commit 到本地分支保留。
+
+9 个 submodule 子仓库**无需任何同步操作** —— 它们的远端、历史、URL 全部未变。
+
 ---
 
 ## 6. 约束规则（AI 行为红线）
