@@ -2,6 +2,13 @@
 # OpenClaw JobsOfAndy .gitignore
 # 生成日期: 2026-03-18
 # ============================================
+#
+# ⚠️  铁律（2026-05-16 prompts/ + config 双重隐身事故后确立）
+# 1. 禁止裸通配（如 *.json、history/、prompts/）—— 必须路径锚定到具体目录
+# 2. 业务配置永远入仓；仅密钥单独 ignore，并以 .template.json 提供脱敏骨架
+# 3. 新增 ignore 前先跑：git ls-files --others --ignored --exclude-standard
+#    审视规则会吞掉哪些文件，确认全部为 runtime/构建产物再合入
+# ============================================
 
 # ==================== 子仓库（独立管理）====================
 # 这些仓库有独立的 git 仓库，以 submodule 形式管理
@@ -101,6 +108,8 @@ phase8_backup/
 JobsOfAndy/.claude/settings.dev.backup_*.json
 JobsOfAndy/.claude/settings.*.backup_*.json
 Openclaw相关/
+# 个人备份目录（不入仓，仅本地保留历史快照）
+OpenclawBackup/
 
 # ==================== 运行时状态（脱管） ====================
 JobsOfAndy/.claude/scheduled_tasks.json
