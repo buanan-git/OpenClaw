@@ -1,0 +1,68 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import sys; print\\(''Python:'', sys.version\\); import selenium; print\\(''selenium OK''\\); import requests; print\\(''requests OK''\\)\")",
+      "Bash(netstat -ano)",
+      "Bash(findstr \"922\")",
+      "Bash(tasklist:*)",
+      "Bash(findstr 4868)",
+      "Bash(findstr \"922[0-9]\")",
+      "Read(//d//**)",
+      "Bash(cd:*)",
+      "Bash(timeout 3 python scripts/windows_test_agent.py)",
+      "Bash(python scripts/build.py*)",
+      "Bash(python test/uat_playwright_test.py*)",
+      "Bash(rm *chrome_data* -rf)",
+      "Bash(rm *lockfile*)",
+      "Bash(kill -9 *)",
+      "Bash(taskkill /F /IM chrome.exe)",
+      "Bash(taskkill /F /PID *)",
+      "Write(**/MultiLLMSearch/sync/token.json)",
+      "Write(**/MultiLLMSearch/sync/communication.log)",
+      "Write(**/uat_web_mode_report.json)",
+      "Read(**/uat_web_mode_report.json)",
+      "Read(**/MultiLLMSearch/sync/token.json)",
+      "Read(**/MultiLLMSearch/sync/communication.log)",
+      "Read(**/main.log)"
+    ]
+  },
+  "env": {
+    "CLAUDE_ROLE": "qa"
+  },
+  "autoCompactEnabled": true,
+  "autoCompactWindow": 150000,
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/set_claude_title.sh 2>/dev/null || title Claude ${CLAUDE_ROLE:-unknown} Instance 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "command": "echo \"Claude Role: ${CLAUDE_ROLE:-not set}\" >&2 && echo \"Memory directory: ${CLAUDE_CODE_AUTO_MEMORY_DIRECTORY:-not set}\" >&2"
+          },
+          {
+            "type": "command",
+            "command": "python tools/launch/claude_ps.py 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:/OpenClaw/JobsOfAndy/tools/claude_token/claude_token_hook.py\"",
+            "timeout": 10,
+            "statusMessage": "检查输入token长度..."
+          }
+        ]
+      }
+    ]
+  }
+}
