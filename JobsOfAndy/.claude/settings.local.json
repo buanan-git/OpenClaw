@@ -34,10 +34,7 @@
       "Bash(rm -rf D:/OpenClaw/JobsOfAndy/.claude/sync/__pycache__/)",
       "Bash(rm -f D:/OpenClaw/JobsOfAndy/.claude/scheduled_tasks.lock)",
       "Bash(echo \"\")",
-      "Bash(echo \"---\")",
-      "Bash(echo \"## Cycle 78 — code_ready\")",
-      "Bash(echo \"**ts:** 2026-05-09T$\\(date +%H:%M\\)\")",
-      "Bash(echo \"**from:** dev\")"
+      "Bash(echo \"---\")"
     ]
   },
   "hooks": {
