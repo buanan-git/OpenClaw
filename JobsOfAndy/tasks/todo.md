@@ -7,6 +7,50 @@
 
 ## 🔴 紧急 / 当前进行中
 
+- [ ] **ABPltf 监控告警自动化运维体系**（2026-05-17 起，v0.2 决策已锁定 2026-05-18）
+  - **设计稿**：`ABPltf/docs/monitoring-design.md`（v0.2 + 2026-05-18 方案 A 落地补丁）
+  - **来源**：基于 `docs/软件平台运维监控最佳实践 - 完整维度与指标体系.md` + `docs/面向99.999% SLA的软件平台运维监控最佳实践.md` + 业界最佳实践（Google SRE / Prometheus / Datadog / PagerDuty）
+  - **范围**：MVP — daemon + scheduler + SLO(99.9%) + 告警分级路由 + 收敛
+  - **3 通道**：Web 面板 + 如流 webhook + KM 日报（邮件本期忽略，oncall 暂无）
+  - **部署形态（A 方案）**：嵌入 `k8s_ops_web.py` Flask 进程；CLI daemon 保留作为无人值守备用；详见 design doc §2
+  - **进度**：
+    - ✅ M1（基础设施）— `storage.py / scheduler.py / daemon.py` + 4 yaml 模板，daemon 30min 稳定
+    - ✅ M2（采集器）— `collector.py` 11 类 extractor + `self_monitor.py` 4 心跳 + `query.py` + 解析单测全过
+    - 🔄 **A 方案进行中**：
+      - ✅ A.1 `monitoring/runtime.py`（嵌入式 runtime，AsyncIOScheduler 跑独立线程，is_busy 让位 CLI）
+      - ✅ A.2 Flask 路由 4 个：`/api/monitoring/{start,stop,status,metrics}`
+      - ✅ A.3 `/monitoring` 独立监控页（控制卡 + 严重度 pill + Top metrics + 5s 自刷）
+      - ✅ A.4 端到端联调 + 假数据规避（_connected 判定 + 整轮丢弃）+ 日志落盘
+    - ✅ M3 — SLO + Evaluator（2026-05-18）
+      - `slo.py` loader + dataclass（threshold 主，ratio/probe 占位）
+      - `slo.yaml` 7 条真实 SLO（cpu/disk/inode/pod_abnormal/oomkilled/es/cert）
+      - `evaluator.py` 周期 30s 任务（游标增量写 sli_events）+ multi-window burn rate
+      - `tests/test_evaluator.py` 11 个测试全通过
+      - runtime 已挂入 evaluator job
+    - ✅ M4 — 告警收敛 + 通知（2026-05-18）
+      - `alerting/{types,raise_,inhibitor,grouper,deduper,router,engine}.py` 全链路
+      - 通知器：`web_panel`（写表）+ `ruliu_webhook`（dry-run+token bucket）+ `km_daily`（buffer+flush）
+      - 流水线：raise → inhibit → group → dedup(5min/1h/24h) → route → notify
+      - `tests/test_alerting.py` 14 个测试全通过
+      - runtime 已挂入 alert job（60s）+ km_daily 早 9 点 flush cron
+    - ✅ M5 — 自愈 + 自监控（2026-05-18）
+      - `self_heal/{audit,triggers}.py` + 重写 `self_heal.yaml`（action 名对齐 FixRunner）
+      - 安全：cooldown / max_attempts_per_hour / require_human_ack / dry_run（4 层闸门）
+      - 双写审计：self_heal_audit 表 + jsonl
+      - deadman switch：`self_monitor.evaluate_deadman` + `raise_.alerts_from_self_monitor`(P0)
+      - engine 集成 self_heal hook；runtime 注入 RemoteExecutor + FixRunner
+      - `tests/test_self_heal.py` 13 个测试全过
+    - ✅ M6 — Web 面板 + 卫生指标 + KM 周报（2026-05-18）
+      - `hygiene.py` collect_window/render_weekly/publish_weekly + alert_lifecycle 维护（deduper 钩子）
+      - `alerting/silences.py` CRUD + match + apply（labels/rule_id/severity 等值匹配）
+      - engine 流水线插入 silences.apply（inhibit→silence→group→dedup）
+      - Web 路由：`/api/alerts` `/api/alerts/<fp>/false_positive` `/api/slo` `/api/silences[/<id>]` `/api/hygiene` `/api/hygiene/publish`
+      - `/monitoring` 页面：活跃告警表（静默/标误报按钮）+ SLO 表（target/good_ratio/burn rate）+ 静默列表 + 卫生概要 + 周报预览
+      - runtime 接入 `hygiene.weekly` cron（周一 9:05，dry_run）
+      - `tests/test_hygiene.py` 16 个测试全过；累计 57 测试全过
+  - **断点恢复**：读 `ABPltf/docs/monitoring-design.md` §10 + 本条目；已写代码 `monitoring/{storage,scheduler,daemon,collector,self_monitor,query,runtime,slo,evaluator,hygiene}.py` + `monitoring/alerting/{*,silences}.py` + `monitoring/self_heal/*.py` + `monitoring/config/{slo,routes,inhibit,self_heal}.yaml` + `monitoring/tests/test_{collector_parser,evaluator,alerting,self_heal,hygiene}.py`（57 测试全过）
+
+
 - [ ] **Protocol 复活/暂停决策**（cc4dev 责任）
   - **现象**：C89 之后 5+ commit 落地（LOGIN_REQUIRED 兜底 / GPT 诊断打点 / KM itemTextLen / ABPltf 9223→9230 / GPT done 修复 / cc4dev2 启动器…）均未走 code_ready→test_done 流程
   - **决策项**：
